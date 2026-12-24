@@ -175,6 +175,7 @@ one JSON value. `JsonText::check` makes one of a text that `parse` accepts.
 | `parse` | **Correct for strings**: a text that is one JSON string by that model, with nothing around it, is accepted, and `as_str` of the root is the text that the model gives |
 | Every function and method but `fmt` | **Total**: it ends and never panics, for every input. That does not cover running out of memory or stack |
 | Every index, slice and sum in them | **In bounds** |
+| `elements` and `members` | A `for` loop over them **ends**, which a total crate of yours needs to know |
 | Every function and method | Does nothing beside giving its result but **allocate** (`specs/Allows.antt`): no file, clock or device. A crate that proves such a limit of itself can call them |
 
 `lemmas/Strings.antt` has the lemma that joins the first claim's two halves. A proof of your own takes it with

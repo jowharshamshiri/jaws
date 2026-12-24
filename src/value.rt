@@ -197,13 +197,17 @@ impl<'a> Value<'a> {
     }
 
     /// An array's elements, in order; none for other kinds.
-    pub fn elements(self) -> Elements<'a> {
+    pub fn elements(self) -> Elements<'a>
+        ensures ends { result.left < specs.endless }
+    {
         let left = if self.shape() == Shape::Array { self.len() } else { 0 };
         Elements { document: self.document, at: self.index.saturating_add(1), left }
     }
 
     /// An object's members, in order; none for other kinds.
-    pub fn members(self) -> Members<'a> {
+    pub fn members(self) -> Members<'a>
+        ensures ends { result.left < specs.endless }
+    {
         let left = if self.shape() == Shape::Object { self.len() } else { 0 };
         Members { document: self.document, at: self.index.saturating_add(1), left }
     }
@@ -219,6 +223,9 @@ pub struct Elements<'a> {
 
 impl<'a> Iterator for Elements<'a> {
     type Item = Value<'a>;
+
+    ghost next_gives = { specs.Lifted specs.Gives_element };
+    ghost remaining = { specs.elements_left };
 
     fn next(&mut self) -> Option<Value<'a>> {
         if self.left == 0 {
@@ -256,6 +263,9 @@ impl<'a> Members<'a> {
 
 impl<'a> Iterator for Members<'a> {
     type Item = (&'a str, Value<'a>);
+
+    ghost next_gives = { specs.Lifted specs.Gives_member };
+    ghost remaining = { specs.members_left };
 
     fn next(&mut self) -> Option<(&'a str, Value<'a>)> {
         self.step()

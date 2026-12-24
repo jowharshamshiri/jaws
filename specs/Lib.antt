@@ -7,5 +7,7 @@ pub mod Allows
 pub mod Strings
 pub mod Documents
 pub mod Lemmas
+pub mod Iterators
 pub from Strings use *
 pub from Documents use *
+pub from Iterators use *

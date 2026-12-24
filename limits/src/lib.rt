@@ -65,6 +65,22 @@ pub fn quoted(text: &str) -> String {
     jaws::quote(text)
 }
 
+/// How many numbers and names a value has at its first level. Each loop ends, which the crate's proof needs.
+pub fn counted(value: Value<'_>) -> usize {
+    let mut count: usize = 0;
+    for element in value.elements() {
+        if element.kind() == Kind::Number {
+            count = count.saturating_add(1);
+        }
+    }
+    for (name, _) in value.members() {
+        if name.len() > 0 {
+            count = count.saturating_add(1);
+        }
+    }
+    count
+}
+
 // The README's examples.
 
 /// The host and port of {"host": "...", "port": 8080}. Without a port it is 80.

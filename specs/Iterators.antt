@@ -1,0 +1,33 @@
+-- Copyright 2026 The jaws contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- That the iterators over elements and members end: each item that they give leaves fewer.
+
+pub from Rattle.core.specs.Traits.Iterator use Lifted
+pub from Rattle.core.specs.Traits.Iterator.Ending use endless
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Iterator.Ending use Remaining
+from Rattle.jaws.types use value-Elements, value-Members, value-Value
+from RattleGenerated.Prelude use List, None, Option, Some, ℕ, ⊤, ◌<◌
+
+abbrev pub Leaves_fewer : {A : Type 0} → (before : ℕ) → Option A → (after : ℕ) → Type 0
+Leaves_fewer _ None _ = ⊤
+Leaves_fewer before (Some _) after = after < before
+
+abbrev pub Gives_element : value-Elements → Option value-Value → value-Elements → Type 0
+Gives_element before it after = Leaves_fewer before.left it after.left
+
+abbrev pub elements_left {ℓ} : Remaining (Lifted {ℓ} Gives_element)
+elements_left = record {
+  at_most = λ it. it.left;
+  shrinks = λ before x after step _. let it = step.lower in grind auto;
+}
+
+abbrev pub Gives_member : {A : Type 0} → value-Members → Option A → value-Members → Type 0
+Gives_member before it after = Leaves_fewer before.left it after.left
+
+abbrev pub members_left {ℓ} : {A : Type 0} → Remaining (Lifted {ℓ} (Gives_member {A = A}))
+members_left = record {
+  at_most = λ it. it.left;
+  shrinks = λ before x after step _. let it = step.lower in grind auto;
+}
