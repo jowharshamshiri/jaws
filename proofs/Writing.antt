@@ -1,0 +1,120 @@
+-- Copyright 2026 The jaws contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `quote` writes.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Writing ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Text.Str use after_ascii, before_ascii, test_in
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.jaws.crate.needs use
+    write-escape_into-returns-goal, write-quote-returns-goal, write-quote_into-index-2-requires-goal,
+    write-quote_into-loop-at-preserved-goal, write-quote_into-returns-goal
+from Rattle.jaws.crate.proofs.Steps use below-length, between-empty, between-next
+from Rattle.jaws.specs.Documents use IsBoundary, between
+from Rattle.jaws.specs.Lemmas.Strings use escaped-append, unquoted-quoted
+from Rattle.jaws.specs.Strings use escaped, escaped_byte, hex_digit, quoted, unquoted
+from Rattle.core.specs.Text.Utf8 use encode
+from RattleGenerated.Prelude use
+    List, None, Some, [], drop, inl, inr, length, refl, take, ℕ, ◌%◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, take_of_length-le
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub write-quote-returns {𝓁} : write-quote-returns-goal {𝓁}
+write-quote-returns known =
+  let same : known.borrow-quote_into.new ≡ quoted known.args.text.now = grind in
+  ap unquoted same ∙ unquoted-quoted known.args.text.now
+
+pub write-escape_into-returns {𝓁} : write-escape_into-returns-goal {𝓁}
+write-escape_into-returns known = elim known.match-byte.branch [
+    inl way ↦ rw way.in_34.is way.push_str.ensures.value
+  | inr (inl way) ↦ rw way.in_92.is way.push_str-in_92.ensures.value
+  | inr (inr (inl way)) ↦ rw way.in_10.is way.push_str-in_10.ensures.value
+  | inr (inr (inr (inl way))) ↦ rw way.in_13.is way.push_str-in_13.ensures.value
+  | inr (inr (inr (inr (inl way)))) ↦ rw way.in_9.is way.push_str-in_9.ensures.value
+  | inr (inr (inr (inr (inr (inl way))))) ↦ rw way.in_8.is way.push_str-in_8.ensures.value
+  | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ rw way.in_12.is way.push_str-in_12.ensures.value
+  | inr (inr (inr (inr (inr (inr (inr way)))))) ↦
+      let c = known.args.byte in
+      let small : c < 32 = grind only (known.requires, way.in_default.is) in
+      let digit : encode way.if-digit-lt10.value ≡ hex_digit (c % 16) ∷ [] =
+            grind only (way.if-digit-lt10.branch, way.digit.is) in
+      let front : way.if-byte-lt16.value.now ≡ 92 ∷ 117 ∷ 48 ∷ 48 ∷ (48 + c / 16) ∷ [] = elim way.if-byte-lt16.branch [
+          inl low ↦ let zero_first : 48 + c / 16 ≡ 48 = omega only (low.if-byte-lt16.is) in
+            ap (λ it. it.now) low.value-is ∙ ap (λ it. 92 ∷ 117 ∷ 48 ∷ 48 ∷ it ∷ []) (sym zero_first)
+        | inr high ↦ let one_first : 48 + c / 16 ≡ 49 = omega only (high.if-byte-lt16.is, small) in
+            ap (λ it. it.now) high.value-is ∙ ap (λ it. 92 ∷ 117 ∷ 48 ∷ 48 ∷ it ∷ []) (sym one_first)
+        ] in
+      let written : escaped_byte c ≡ 92 ∷ 117 ∷ 48 ∷ 48 ∷ (48 + c / 16) ∷ hex_digit (c % 16) ∷ [] =
+            grind only (small, way.in_default.is) in
+      grind only (way.push.ensures.value, way.push_str-in_default.ensures.value, digit, front, written, append_assoc)
+  ]
+
+-- What the loop has written, after a byte that needs its escape and after one that does not.
+wrote-escape : (t : List ℕ) (at c : ℕ) (before out front after : List ℕ)
+    → get_elem? t at ≡ Some c
+    → out ++ front ≡ before ++ (34 ∷ escaped (take at t))
+    → after ≡ (out ++ front) ++ escaped_byte c
+    → after ≡ before ++ (34 ∷ escaped (take (at + 1) t))
+wrote-escape t at c before out front after found kept wrote =
+  let next : escaped (take (at + 1) t) ≡ escaped (take at t) ++ escaped_byte c =
+        ap escaped (take_next t at found) ∙ escaped-append (take at t) (c ∷ [])
+        ∙ ap (λ it. escaped (take at t) ++ it) (append-nil (escaped_byte c)) in
+  wrote ∙ ap (λ it. it ++ escaped_byte c) kept ∙ append_assoc before (34 ∷ escaped (take at t)) (escaped_byte c)
+  ∙ ap (λ it. before ++ (34 ∷ it)) (sym next)
+
+pub write-quote_into-loop-at-preserved {𝓁} : write-quote_into-loop-at-preserved-goal {𝓁}
+write-quote_into-loop-at-preserved known =
+  let t = known.args.text.now in
+  let at = known.loop-at.at in
+  let c = known.element-bytes.value in
+  let before = known.loop-at.invariant in
+  let found : get_elem? t at ≡ Some c = grind only (known.as_bytes-bytes.ensures.same, known.element-bytes.is) in
+  let within : at < length t = below-length t at found in
+  elim known.after-if-byte-lt32.branch [
+    inl way ↦
+      let start : known.after-if-byte-lt32.start ≡ at + 1 = way.start-is ∙ way.start.is in
+      let needs : (c < 32) ⊎ (c ≡ 34) ⊎ (c ≡ 92) = grind only (way.after-if-byte-lt32-2.branch) in
+      let after = wrote-escape t at c known.args.out.old known.loop-at.out (between t known.loop-at.start at)
+            known.after-if-byte-lt32.out found before.3
+            (grind only (way.out-is, way.escape_into.ensures.value, way.push_str.ensures.value, way.index.ensures.value)) in
+      let boundary : IsBoundary t (at + 1) =
+            subst (IsBoundary t) (omega)
+              (after_ascii t at c (test_in known.as_bytes-bytes.ensures.is_utf8) found (grind only needs)) in
+      rw (start, known.at.is)
+        (omega, omega only within, boundary,
+          ap (λ it. known.after-if-byte-lt32.out ++ it) (between-empty t (at + 1) (omega only within))
+          ∙ append-nil known.after-if-byte-lt32.out ∙ after)
+  | inr way ↦
+      let itself : escaped_byte c ≡ c ∷ [] =
+            grind only (way.if-byte-lt32.is, way.if-byte-eq34.is, way.if-byte-eq92.is) in
+      let after = wrote-escape t at c known.args.out.old known.loop-at.out (between t known.loop-at.start at)
+            (known.loop-at.out ++ between t known.loop-at.start (at + 1)) found before.3
+            (ap (λ it. known.loop-at.out ++ it) (between-next t known.loop-at.start at c before.0 before.1 found)
+              ∙ sym (append_assoc known.loop-at.out (between t known.loop-at.start at) (c ∷ []))
+              ∙ ap (λ it. (known.loop-at.out ++ between t known.loop-at.start at) ++ it) (sym itself)) in
+      rw (way.out-is, way.start-is, known.at.is) (omega only before.0, omega only within, before.2, after)
+  ]
+
+pub write-quote_into-index-2-requires {𝓁} : write-quote_into-index-2-requires-goal {𝓁}
+write-quote_into-index-2-requires known =
+  let before = known.loop-at.invariant in
+  let ends : length known.args.text.now ≤ known.loop-at.at =
+        grind only (known.as_bytes-bytes.ensures.same, known.len.ensures.value, known.loop-at-test.is) in
+  (before.0, before.2, (before.1, λ byte _ found.
+    absurd (omega only (ends, below-length known.args.text.now known.loop-at.at found))))
+
+pub write-quote_into-returns {𝓁} : write-quote_into-returns-goal {𝓁}
+write-quote_into-returns known =
+  let t = known.args.text.now in
+  let before = known.loop-at.invariant in
+  let ends : length t ≤ known.loop-at.at =
+        grind only (known.as_bytes-bytes.ensures.same, known.len.ensures.value, known.loop-at-test.is) in
+  let all : take known.loop-at.at t ≡ t = take_of_length-le t ends in
+  let wrote : known.args.out.new ≡ (known.loop-at.out ++ between t known.loop-at.start known.loop-at.at) ++ (34 ∷ []) =
+        grind only (known.push-2.ensures.value, known.push_str-2.ensures.value, known.index-2.ensures.value) in
+  wrote ∙ ap (λ it. it ++ (34 ∷ [])) before.3
+  ∙ append_assoc known.args.out.old (34 ∷ escaped (take known.loop-at.at t)) (34 ∷ [])
+  ∙ ap (λ it. known.args.out.old ++ quoted it) all

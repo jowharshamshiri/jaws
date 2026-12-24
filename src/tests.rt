@@ -1,0 +1,392 @@
+// Copyright 2026 The jaws contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::{Document, JsonError, JsonErrorKind, JsonText, Kind, MAX_DEPTH, Options, Value, Writer, parse, quote};
+use std::string::String;
+
+#[partial]
+fn read(text: &str) -> Document {
+    parse(text.as_bytes()).ok().unwrap()
+}
+
+/// Whether `parse` refuses the text for this reason, at this offset.
+fn refuses(text: &[u8], kind: JsonErrorKind, offset: usize) -> bool {
+    parse(text).err() == Some(JsonError::new(kind, offset))
+}
+
+fn repeated(piece: &str, count: usize) -> String {
+    let mut text = String::new();
+    for _ in 0..count {
+        text.push_str(piece);
+    }
+    text
+}
+
+// ---- Reading
+
+#[test]
+#[partial]
+fn values_have_their_kinds() {
+    let document = read("[null, true, false, 0, \"\", [], {}]");
+    let kinds = [Kind::Null, Kind::Bool, Kind::Bool, Kind::Number, Kind::String, Kind::Array, Kind::Object];
+    let root = document.root();
+    assert!(root.kind() == Kind::Array && root.len() == 7);
+    let mut elements = root.elements();
+    for kind in kinds {
+        let value = elements.next().unwrap();
+        assert!(value.kind() == kind);
+        assert!(value.is_null() == (kind == Kind::Null));
+    }
+    assert!(elements.next().is_none());
+}
+
+#[test]
+#[partial]
+fn a_value_is_given_only_as_what_it_is() {
+    let document = read("{\"text\": \"5\", \"number\": 5, \"yes\": true, \"no\": false, \"list\": [1]}");
+    let root = document.root();
+    let text = root.get("text").unwrap();
+    assert!(text.as_str() == Some("5") && text.as_u64().is_none() && text.number_text().is_none());
+    let number = root.get("number").unwrap();
+    assert!(number.as_str().is_none() && number.as_bool().is_none() && number.as_u64() == Some(5));
+    assert!(root.get("yes").unwrap().as_bool() == Some(true));
+    assert!(root.get("no").unwrap().as_bool() == Some(false));
+    assert!(root.as_str().is_none() && root.elements().next().is_none());
+    let list = root.get("list").unwrap();
+    assert!(list.members().next().is_none() && list.get("text").is_none() && text.len() == 0);
+}
+
+#[test]
+#[partial]
+fn integers_are_exact_or_none() {
+    let largest = read("18446744073709551615");
+    assert!(largest.root().as_u64() == Some(18446744073709551615) && largest.root().as_i64().is_none());
+    let over = read("18446744073709551616");
+    assert!(over.root().as_u64().is_none() && over.root().as_f64() == Some(18446744073709551616.0));
+    let least = read("-9223372036854775808");
+    assert!(least.root().as_i64() == Some(-9223372036854775808) && least.root().as_u64().is_none());
+    assert!(read("-9223372036854775809").root().as_i64().is_none());
+    assert!(read("1.0").root().as_u64().is_none() && read("1e2").root().as_i64().is_none());
+}
+
+#[test]
+#[partial]
+fn numbers_are_doubles_and_text() {
+    let document = read("[0.1, -2.5E+3, 1e-2, 1e400, -0]");
+    let mut elements = document.root().elements();
+    let tenth = elements.next().unwrap();
+    assert!(tenth.as_f64() == Some(0.1));
+    let next = elements.next().unwrap();
+    assert!(next.as_f64() == Some(-2500.0) && next.number_text() == Some("-2.5E+3"));
+    assert!(elements.next().unwrap().as_f64() == Some(0.01));
+    let huge = elements.next().unwrap();
+    assert!(huge.as_f64().is_none() && huge.number_text() == Some("1e400"));
+    assert!(elements.next().unwrap().as_i64() == Some(0));
+}
+
+#[test]
+#[partial]
+fn strings_lose_their_escapes() {
+    let document = read("[\"a\\\"b\\\\c\\/d\\b\\f\\n\\r\\te\", \"\\u0041\\u00e9\\u20AC\\ud83d\\ude00!\", \"\u{e9}\u{1f600}\"]");
+    let mut elements = document.root().elements();
+    assert!(elements.next().unwrap().as_str() == Some("a\"b\\c/d\u{8}\u{c}\n\r\te"));
+    assert!(elements.next().unwrap().as_str() == Some("A\u{e9}\u{20ac}\u{1f600}!"));
+    assert!(elements.next().unwrap().as_str() == Some("\u{e9}\u{1f600}"));
+}
+
+#[test]
+#[partial]
+fn members_keep_their_order_and_names_their_escapes_text() {
+    let document = read("{\"b\": {\"x\": [1, 2]}, \"\\u0061\": 2, \"\": 3}");
+    let root = document.root();
+    let mut members = root.members();
+    let (name, value) = members.next().unwrap();
+    assert!(name == "b" && value.get("x").unwrap().len() == 2);
+    let (name, value) = members.next().unwrap();
+    assert!(name == "a" && value.as_u64() == Some(2));
+    let (name, value) = members.next().unwrap();
+    assert!(name == "" && value.as_u64() == Some(3));
+    assert!(members.next().is_none());
+    assert!(root.get("a").unwrap().as_u64() == Some(2) && root.get("x").is_none() && root.len() == 3);
+}
+
+#[test]
+#[partial]
+fn a_value_has_the_text_it_was_written_with() {
+    let document = read(" {\"a\" : [1, {\"b\":\"\\n\"} ] , \"c\":null} ");
+    let root = document.root();
+    assert!(root.text() == "{\"a\" : [1, {\"b\":\"\\n\"} ] , \"c\":null}");
+    let list = root.get("a").unwrap();
+    assert!(list.text() == "[1, {\"b\":\"\\n\"} ]");
+    let mut elements = list.elements();
+    assert!(elements.next().unwrap().text() == "1");
+    assert!(elements.next().unwrap().get("b").unwrap().text() == "\"\\n\"");
+    assert!(root.get("c").unwrap().text() == "null");
+}
+
+// ---- Refusing
+
+#[test]
+#[partial]
+fn a_text_has_one_whole_value() {
+    assert!(refuses(b"", JsonErrorKind::UnexpectedEnd, 0));
+    assert!(refuses(b" \n", JsonErrorKind::UnexpectedEnd, 2));
+    assert!(refuses(b"1 2", JsonErrorKind::TrailingData, 2));
+    assert!(refuses(b"[]]", JsonErrorKind::TrailingData, 2));
+    assert!(refuses(b"{} // no", JsonErrorKind::TrailingData, 3));
+    for text in ["[", "[1", "[1,", "{", "{\"a\"", "{\"a\":", "{\"a\":1", "{\"a\":1,", "\"a", "tru", "-", "1.", "1e", "1e+"] {
+        assert!(refuses(text.as_bytes(), JsonErrorKind::UnexpectedEnd, text.len()));
+    }
+}
+
+#[test]
+#[partial]
+fn a_wrong_byte_is_named_by_its_offset() {
+    for (text, offset) in [
+        ("[1,]", 3), ("[,1]", 1), ("[1 2]", 3), ("[1}", 2), ("{\"a\":1]", 6), ("{\"a\":1,}", 7), ("{a:1}", 1), ("{\"a\" 1}", 5),
+        ("{\"a\":}", 5), ("{1:2}", 1), ("trux", 3), ("nil", 1), ("'a'", 0), ("+1", 0), (".5", 0), ("]", 0), ("NaN", 0),
+        ("[1\u{b}]", 2), ("\u{feff}1", 0), ("[1:2]", 2), ("{,}", 1),
+    ] {
+        assert!(refuses(text.as_bytes(), JsonErrorKind::UnexpectedByte, offset));
+    }
+}
+
+#[test]
+#[partial]
+fn wrong_numbers() {
+    for (text, offset) in [("01", 0), ("-012", 1), ("1.e1", 2), ("1ex", 2), ("1e+x", 3), ("-x", 1), ("00", 0)] {
+        assert!(refuses(text.as_bytes(), JsonErrorKind::InvalidNumber, offset));
+    }
+    assert!(parse(b"0").is_ok() && parse(b"-0.0e-0").is_ok() && parse(b"10").is_ok());
+}
+
+#[test]
+#[partial]
+fn wrong_strings() {
+    assert!(refuses(b"\"a\x1f\"", JsonErrorKind::ControlCharacter, 2));
+    assert!(refuses(b"\"\\n\n\"", JsonErrorKind::ControlCharacter, 3));
+    assert!(refuses(b"\"a\\x\"", JsonErrorKind::InvalidEscape, 2));
+    assert!(refuses(b"\"\\u12G4\"", JsonErrorKind::InvalidEscape, 1));
+    assert!(refuses(b"\"\\u12\"", JsonErrorKind::InvalidEscape, 1));
+    assert!(refuses(b"\"\\u12", JsonErrorKind::UnexpectedEnd, 5));
+    assert!(refuses(b"\"\\", JsonErrorKind::UnexpectedEnd, 2));
+    assert!(refuses(b"\"\\n", JsonErrorKind::UnexpectedEnd, 3));
+    assert!(refuses(b"\"a\xff\"", JsonErrorKind::InvalidUtf8, 2));
+    for text in ["\"\\ud800\"", "\"\\udc00\"", "\"\\ud800\\n\"", "\"\\ud800\\ud800\"", "\"\\ud800\\ue000\"", "\"\\udc00\\udc00\""] {
+        assert!(refuses(text.as_bytes(), JsonErrorKind::LoneSurrogate, 1));
+    }
+}
+
+#[test]
+#[partial]
+fn the_ends_of_the_surrogates() {
+    let document = read("[\"\\ud800\\udc00\", \"\\udbff\\udfff\", \"\\ud7ff\\ue000\"]");
+    let mut elements = document.root().elements();
+    assert!(elements.next().unwrap().as_str() == Some("\u{10000}"));
+    assert!(elements.next().unwrap().as_str() == Some("\u{10ffff}"));
+    assert!(elements.next().unwrap().as_str() == Some("\u{d7ff}\u{e000}"));
+}
+
+#[test]
+#[partial]
+fn names_do_not_repeat() {
+    assert!(refuses(b"{\"a\":1,\"b\":2,\"a\":3}", JsonErrorKind::RepeatedName, 13));
+    assert!(refuses(b"{\"a\":1,\"\\u0061\":2}", JsonErrorKind::RepeatedName, 7));
+    // The first that repeats, in the order of the text and not of the names.
+    assert!(refuses(b"{\"z\":0,\"a\":0,\"z\":0,\"a\":0,\"a\":0}", JsonErrorKind::RepeatedName, 13));
+    assert!(refuses(b"[{\"a\":{\"b\":1,\"b\":1}}]", JsonErrorKind::RepeatedName, 13));
+    assert!(parse(b"{\"a\":{\"a\":1},\"b\":{\"a\":1}}").is_ok());
+}
+
+#[test]
+#[partial]
+fn names_may_repeat_if_allowed() {
+    let document = Options::new().allow_repeated_names().parse(b"{\"a\":1,\"b\":2,\"a\":3}").ok().unwrap();
+    let root = document.root();
+    assert!(root.len() == 3 && root.get("a").unwrap().as_u64() == Some(3));
+    assert!(root.members().next().unwrap().1.as_u64() == Some(1));
+}
+
+#[test]
+#[partial]
+fn nesting_has_a_limit() {
+    let mut text = repeated("[", MAX_DEPTH);
+    text.push_str(repeated("]", MAX_DEPTH).as_str());
+    assert!(parse(text.as_bytes()).is_ok());
+    assert!(refuses(repeated("{\"a\":", MAX_DEPTH + 1).as_bytes(), JsonErrorKind::TooDeep, 5 * MAX_DEPTH));
+    assert!(Options::new().max_depth(1).parse(b"[[]]").err() == Some(JsonError::new(JsonErrorKind::TooDeep, 1)));
+    assert!(Options::new().max_depth(1).parse(b"[1, 2]").is_ok());
+    assert!(Options::new().max_depth(0).parse(b"1").is_ok());
+    let deep = repeated("[", 5000);
+    assert!(Options::new().max_depth(5000).parse(deep.as_bytes()).err() == Some(JsonError::new(JsonErrorKind::UnexpectedEnd, 5000)));
+}
+
+#[test]
+#[partial]
+fn values_have_a_limit_if_asked() {
+    let three = Options::new().max_values(3);
+    assert!(three.parse(b"{\"a\":1,\"b\":2}").is_ok());
+    assert!(three.parse(b"[1,2,3]").err() == Some(JsonError::new(JsonErrorKind::TooManyValues, 5)));
+}
+
+// ---- Writing
+
+#[test]
+#[partial]
+fn quoted_text() {
+    assert!(quote("") == "\"\"");
+    assert!(quote("a\"b\\c/\n\r\t\u{8}\u{c}\u{0}\u{b}\u{1f}\u{7f}\u{e9}\u{1f600}")
+        == "\"a\\\"b\\\\c/\\n\\r\\t\\b\\f\\u0000\\u000b\\u001f\u{7f}\u{e9}\u{1f600}\"");
+}
+
+#[test]
+#[partial]
+fn quoted_text_reads_back() {
+    // Each character below 128, alone and between others, and some that take more bytes.
+    for code in 0..128u32 {
+        let mut text = String::new();
+        text.push(char::from_u32(code).unwrap());
+        assert!(read(quote(text.as_str()).as_str()).root().as_str() == Some(text.as_str()));
+        text.push_str("\u{e9}\\u0041\u{ffff}\u{10ffff}");
+        text.push(char::from_u32(code).unwrap());
+        assert!(read(quote(text.as_str()).as_str()).root().as_str() == Some(text.as_str()));
+    }
+}
+
+#[partial]
+fn example(mut out: Writer) -> String {
+    out.begin_object();
+    out.name("a\n");
+    out.begin_array();
+    out.u64(18446744073709551615);
+    out.i64(-5);
+    out.f64(0.5);
+    out.f64(-1e21);
+    out.end_array();
+    out.name("b");
+    out.begin_object();
+    out.end_object();
+    out.name("c");
+    out.begin_array();
+    out.end_array();
+    out.name("d");
+    out.string("x\"");
+    out.name("e");
+    out.bool(true);
+    out.name("f");
+    out.null();
+    out.end_object();
+    out.finish().ok().unwrap().into_string()
+}
+
+#[test]
+#[partial]
+fn a_writer_writes_on_one_line() {
+    assert!(example(Writer::new())
+        == "{\"a\\n\":[18446744073709551615,-5,0.5,-1000000000000000000000],\"b\":{},\"c\":[],\"d\":\"x\\\"\",\"e\":true,\"f\":null}");
+}
+
+#[test]
+#[partial]
+fn a_writer_indents() {
+    assert!(example(Writer::indented(2))
+        == "{\n  \"a\\n\": [\n    18446744073709551615,\n    -5,\n    0.5,\n    -1000000000000000000000\n  ],\n  \"b\": {},\n  \"c\": [],\n  \"d\": \"x\\\"\",\n  \"e\": true,\n  \"f\": null\n}");
+}
+
+#[test]
+#[partial]
+fn doubles_read_back() {
+    for value in [0.0, -0.0, 0.1, 1e300, 5e-324, 1.7976931348623157e308, 123456789.125, 1e-7] {
+        let mut out = Writer::new();
+        out.f64(value);
+        let text = out.finish().ok().unwrap();
+        let back = read(text.as_str()).root().as_f64().unwrap();
+        assert!(back.to_bits() == value.to_bits());
+    }
+}
+
+#[test]
+#[partial]
+fn written_values_go_in_as_they_are() {
+    let inner = JsonText::check(b" [1, 2] ").ok().unwrap();
+    assert!(inner.as_str() == " [1, 2] ");
+    assert!(JsonText::check(b"[1, 2").is_err());
+    let document = read("{\"a\": [\"\\u0041\", 1.50]}");
+    let mut out = Writer::new();
+    out.begin_array();
+    out.json(&inner);
+    out.value(document.root().get("a").unwrap());
+    out.end_array();
+    assert!(out.finish().ok().unwrap().as_str() == "[ [1, 2] ,[\"\\u0041\", 1.50]]");
+}
+
+/// Whether the calls are misuse, found when this much was written.
+fn misused(out: Writer, offset: usize) -> bool {
+    out.finish().err() == Some(JsonError::new(JsonErrorKind::Misuse, offset))
+}
+
+#[test]
+#[partial]
+fn misuse_is_reported_at_the_end() {
+    assert!(misused(Writer::new(), 0));
+
+    let mut two = Writer::new();
+    two.null();
+    two.null();
+    assert!(misused(two, 4));
+
+    let mut open = Writer::new();
+    open.begin_array();
+    assert!(misused(open, 1));
+
+    let mut unnamed = Writer::new();
+    unnamed.begin_object();
+    unnamed.u64(1);
+    unnamed.end_object();
+    assert!(misused(unnamed, 1));
+
+    let mut no_value = Writer::new();
+    no_value.begin_object();
+    no_value.name("a");
+    no_value.end_object();
+    assert!(misused(no_value, 5));
+
+    let mut two_names = Writer::new();
+    two_names.begin_object();
+    two_names.name("a");
+    two_names.name("b");
+    two_names.null();
+    two_names.end_object();
+    assert!(misused(two_names, 5));
+
+    let mut wrong_end = Writer::new();
+    wrong_end.begin_array();
+    wrong_end.end_object();
+    wrong_end.end_array();
+    assert!(misused(wrong_end, 1));
+
+    let mut no_start = Writer::new();
+    no_start.end_array();
+    no_start.null();
+    assert!(misused(no_start, 0));
+
+    let mut in_array = Writer::new();
+    in_array.begin_array();
+    in_array.name("a");
+    in_array.end_array();
+    assert!(misused(in_array, 1));
+
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut out = Writer::new();
+        out.f64(value);
+        out.null();
+        assert!(misused(out, 0));
+    }
+}
+
+#[test]
+#[partial]
+fn an_error_says_what_and_where() {
+    let error = parse(b"[1,]").err().unwrap();
+    assert!(error.to_string() == "unexpected byte at byte 3");
+}

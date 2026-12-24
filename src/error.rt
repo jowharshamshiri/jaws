@@ -1,0 +1,81 @@
+// Copyright 2026 The jaws contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Why a text is refused.
+
+use std::error::Error;
+use std::fmt::{self, Display, Formatter};
+
+/// What is wrong with a text, or with the calls of a `Writer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonErrorKind {
+    /// The text is not UTF-8.
+    InvalidUtf8,
+    /// The text ends before its value does.
+    UnexpectedEnd,
+    /// A byte that the grammar does not allow there.
+    UnexpectedByte,
+    /// A backslash that starts none of the grammar's escapes.
+    InvalidEscape,
+    /// An escape of half a surrogate pair without the other half.
+    LoneSurrogate,
+    /// A character below U+0020 in a string, where only its escape may stand.
+    ControlCharacter,
+    /// A number with a digit too few, or with a zero before its first digit.
+    InvalidNumber,
+    /// Something other than whitespace after the value.
+    TrailingData,
+    /// Arrays and objects nested deeper than the limit.
+    TooDeep,
+    /// More values than the limit.
+    TooManyValues,
+    /// An object with two members of the same name.
+    RepeatedName,
+    /// Calls of a `Writer` that make no JSON value.
+    Misuse,
+}
+
+/// Why a text was refused, and at which byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JsonError {
+    kind: JsonErrorKind,
+    offset: usize,
+}
+
+impl JsonError {
+    pub(crate) fn new(kind: JsonErrorKind, offset: usize) -> JsonError {
+        JsonError { kind, offset }
+    }
+
+    pub fn kind(self) -> JsonErrorKind {
+        self.kind
+    }
+
+    /// The offset in the text, in bytes from 0. For `Misuse`, how much was written before it.
+    pub fn offset(self) -> usize {
+        self.offset
+    }
+}
+
+impl Display for JsonError {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let what = match self.kind {
+            JsonErrorKind::InvalidUtf8 => "invalid UTF-8",
+            JsonErrorKind::UnexpectedEnd => "unexpected end of JSON",
+            JsonErrorKind::UnexpectedByte => "unexpected byte",
+            JsonErrorKind::InvalidEscape => "invalid escape",
+            JsonErrorKind::LoneSurrogate => "lone surrogate",
+            JsonErrorKind::ControlCharacter => "control character in a string",
+            JsonErrorKind::InvalidNumber => "invalid number",
+            JsonErrorKind::TrailingData => "data after the JSON value",
+            JsonErrorKind::TooDeep => "JSON nested too deeply",
+            JsonErrorKind::TooManyValues => "too many JSON values",
+            JsonErrorKind::RepeatedName => "repeated member name",
+            JsonErrorKind::Misuse => "calls that write no JSON value",
+        };
+        write!(f, "{what} at byte {}", self.offset)
+    }
+}
+
+impl Error for JsonError {}

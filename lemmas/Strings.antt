@@ -1,0 +1,190 @@
+-- Copyright 2026 The jaws contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How `string` goes through a text, and that it reads back what `quoted` writes.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Utf8 use encode
+from Rattle.jaws.specs.Strings use
+    escape, escape_by, escaped, escaped_byte, four, hex, hex_digit, hex_of, is_at, long, number_of, prepend, quoted, read,
+    string, unquoted, whole
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use drop-drop, drop_of_length-le, get_elem?, length-drop
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+-- What `prepend` does.
+
+pub prepend-nothing : (it : Option (List ℕ × List ℕ)) → prepend [] it ≡ it
+prepend-nothing None = refl
+prepend-nothing (Some it) = refl
+
+pub prepend-twice : (one two : List ℕ) (it : Option (List ℕ × List ℕ))
+    → prepend one (prepend two it) ≡ prepend (one ++ two) it
+prepend-twice one two None = refl
+prepend-twice one two (Some it) = ap (λ text. Some (text, it.1)) (sym (append_assoc one two it.0))
+
+pub prepend-none : (front : List ℕ) (it : Option (List ℕ × List ℕ)) → prepend front it ≡ None → it ≡ None
+prepend-none front None is = refl
+prepend-none front (Some it) is = absurd grind
+
+-- Steps beyond the text's length change nothing.
+pub enough : (n m : ℕ) (s : List ℕ) → length s ≤ n → length s ≤ m → read n s ≡ read m s
+enough zero zero [] _ _ = refl
+enough zero (suc m) [] _ _ = refl
+enough (suc n) zero [] _ _ = refl
+enough (suc n) (suc m) [] _ _ = refl
+enough zero m (c ∷ s) below _ = absurd (omega below)
+enough (suc n) zero (c ∷ s) _ below = absurd (omega below)
+enough (suc n) (suc m) (c ∷ s) one two =
+  let after : (it : Option (ℕ × ℕ)) →
+        elim it [ None ↦ None | Some e ↦ prepend (encode e.0) (read n (drop e.1 s)) ]
+        ≡ elim it [ None ↦ None | Some e ↦ prepend (encode e.0) (read m (drop e.1 s)) ]
+      = elim [
+          None ↦ refl
+        | Some e ↦ ap (prepend (encode e.0))
+            (enough n m (drop e.1 s) (omega (one, length-drop e.1 s)) (omega (two, length-drop e.1 s)))
+        ] in
+  rw (after (escape s), enough n m s (omega one) (omega two)) refl
+
+-- One step.
+
+pub string-end : (s : List ℕ) → string (34 ∷ s) ≡ Some ([], s)
+unfolding string
+string-end s = refl
+
+pub string-control : (c : ℕ) (s : List ℕ) → c < 32 → string (c ∷ s) ≡ None
+unfolding string
+string-control c s small = grind
+
+pub string-plain : (c : ℕ) (s : List ℕ) → 32 ≤ c → c ≢ 34 → c ≢ 92 → string (c ∷ s) ≡ prepend (c ∷ []) (string s)
+unfolding string
+string-plain c s large no_quote no_backslash = grind
+
+pub string-escape : (s : List ℕ) (c count : ℕ) → escape s ≡ Some (c, count)
+    → string (92 ∷ s) ≡ prepend (encode c) (string (drop count s))
+unfolding string
+string-escape s c count is =
+  rw (is, enough (length s) (length (drop count s)) (drop count s) (omega (length-drop count s)) omega) refl
+
+pub string-no_escape : (s : List ℕ) → escape s ≡ None → string (92 ∷ s) ≡ None
+unfolding string
+string-no_escape s is = rw is refl
+
+-- Reading what was written.
+
+two_hex : (c : ℕ) → c < 32 → (hex (48 + c / 16) ≡ Some (c / 16)) × (hex (hex_digit (c % 16)) ≡ Some (c % 16))
+two_hex c small = (grind, grind)
+
+pub string-escaped_byte : (c : ℕ) (rest : List ℕ) → string (escaped_byte c ++ rest) ≡ prepend (c ∷ []) (string rest)
+string-escaped_byte c rest =
+  let cases : (c ≡ 34) ⊎ (c ≡ 92) ⊎ (c ≡ 10) ⊎ (c ≡ 13) ⊎ (c ≡ 9) ⊎ (c ≡ 8) ⊎ (c ≡ 12)
+        ⊎ ((c < 32) × (c ≢ 10) × (c ≢ 13) × (c ≢ 9) × (c ≢ 8) × (c ≢ 12))
+        ⊎ ((32 ≤ c) × (c ≢ 34) × (c ≢ 92)) = grind in
+  elim cases [
+    inl is ↦ rw is (string-escape (34 ∷ rest) 34 1 refl)
+  | inr (inl is) ↦ rw is (string-escape (92 ∷ rest) 92 1 refl)
+  | inr (inr (inl is)) ↦ rw is (string-escape (110 ∷ rest) 10 1 refl)
+  | inr (inr (inr (inl is))) ↦ rw is (string-escape (114 ∷ rest) 13 1 refl)
+  | inr (inr (inr (inr (inl is)))) ↦ rw is (string-escape (116 ∷ rest) 9 1 refl)
+  | inr (inr (inr (inr (inr (inl is))))) ↦ rw is (string-escape (98 ∷ rest) 8 1 refl)
+  | inr (inr (inr (inr (inr (inr (inl is)))))) ↦ rw is (string-escape (102 ∷ rest) 12 1 refl)
+  | inr (inr (inr (inr (inr (inr (inr (inl is))))))) ↦
+      let digits = two_hex c is.0 in
+      let inside = 117 ∷ 48 ∷ 48 ∷ (48 + c / 16) ∷ hex_digit (c % 16) ∷ rest in
+      let written : escaped_byte c ++ rest ≡ 92 ∷ inside = grind only is in
+      let read_as : escape inside ≡ Some (c, 5) = grind only (is.0, digits) in
+      let one : encode c ≡ c ∷ [] = grind only is.0 in
+      ap string written ∙ string-escape inside c 5 read_as ∙ ap (λ it. prepend it (string rest)) one
+  | inr (inr (inr (inr (inr (inr (inr (inr is))))))) ↦
+      let written : escaped_byte c ≡ c ∷ [] = grind only is in
+      ap (λ it. string (it ++ rest)) written ∙ string-plain c rest is.0 is.1 is.2
+  ]
+
+pub string-escaped : (s rest : List ℕ) → string (escaped s ++ (34 ∷ rest)) ≡ Some (s, rest)
+string-escaped [] rest = string-end rest
+string-escaped (c ∷ s) rest =
+  ap string (append_assoc (escaped_byte c) (escaped s) (34 ∷ rest))
+  ∙ string-escaped_byte c (escaped s ++ (34 ∷ rest))
+  ∙ ap (prepend (c ∷ [])) (string-escaped s rest)
+
+-- What is quoted reads back as the same text.
+pub unquoted-quoted : (s : List ℕ) → unquoted (quoted s) ≡ Some s
+unquoted-quoted s = ap whole (string-escaped s [])
+
+pub escaped-append : (one two : List ℕ) → escaped (one ++ two) ≡ escaped one ++ escaped two
+escaped-append [] two = refl
+escaped-append (c ∷ one) two =
+  ap (λ it. escaped_byte c ++ it) (escaped-append one two) ∙ sym (append_assoc (escaped_byte c) (escaped one) (escaped two))
+
+-- Escapes, by where they stand in a text.
+
+pub at-drop : {A : Type 0} (s : List A) (from i : ℕ) → get_elem? (drop from s) i ≡ get_elem? s (from + i)
+at-drop s zero i = ap (get_elem? s) (omega)
+at-drop [] (suc from) i = refl
+at-drop (x ∷ s) (suc from) i =
+  let next : suc (from + i) ≡ suc from + i = omega in
+  at-drop s from i ∙ ap (get_elem? (x ∷ s)) next
+
+pub escape-at : (s : List ℕ) (at c : ℕ) → get_elem? s (at + 1) ≡ Some c
+    → escape (drop (at + 1) s) ≡ escape_by (Some c) (drop (at + 1) s)
+escape-at s at c found =
+  let first : get_elem? (drop (at + 1) s) 0 ≡ Some c =
+        at-drop s (at + 1) 0 ∙ ap (get_elem? s) (omega) ∙ found in
+  ap (λ it. escape_by it (drop (at + 1) s)) first
+
+pub escape-none : (s : List ℕ) (at : ℕ) → length s ≤ at + 1 → escape (drop (at + 1) s) ≡ None
+escape-none s at ends = ap escape (drop_of_length-le s ends)
+
+pub escape-unicode : (s : List ℕ) (at : ℕ) → get_elem? s (at + 1) ≡ Some 117
+    → escape (drop (at + 1) s)
+      ≡ long (four (drop (at + 2) s)) (is_at (get_elem? s (at + 6)) 92 && is_at (get_elem? s (at + 7)) 117)
+          (four (drop (at + 8) s))
+escape-unicode s at found =
+  let one : drop 1 (drop (at + 1) s) ≡ drop (at + 2) s = drop-drop 1 (at + 1) s ∙ ap (λ n. drop n s) (omega) in
+  let seven : drop 7 (drop (at + 1) s) ≡ drop (at + 8) s = drop-drop 7 (at + 1) s ∙ ap (λ n. drop n s) (omega) in
+  let five : get_elem? (drop (at + 1) s) 5 ≡ get_elem? s (at + 6) = at-drop s (at + 1) 5 ∙ ap (get_elem? s) (omega) in
+  let six : get_elem? (drop (at + 1) s) 6 ≡ get_elem? s (at + 7) = at-drop s (at + 1) 6 ∙ ap (get_elem? s) (omega) in
+  escape-at s at 117 found ∙ rw (one, seven, five, six) refl
+
+hex-small : (c v : ℕ) → hex c ≡ Some v → c < 128
+hex-small c v is = grind only is
+
+last-digit : (a b c d : Option ℕ) (v : ℕ) → number_of a b c (hex_of d) ≡ Some v → (last : ℕ) × (d ≡ Some last) × (last < 128)
+last-digit None _ _ _ v is = absurd grind
+last-digit (Some _) None _ _ v is = absurd grind
+last-digit (Some _) (Some _) None _ v is = absurd grind
+last-digit (Some _) (Some _) (Some _) None v is = absurd grind
+last-digit (Some a) (Some b) (Some c) (Some last) v is = (last, refl, by_value (hex last) refl is)
+  where
+    by_value : (it : Option ℕ) → hex last ≡ it → number_of (Some a) (Some b) (Some c) it ≡ Some v → last < 128
+    by_value None _ none = absurd grind
+    by_value (Some w) same _ = hex-small last w same
+
+-- The last digit of an escape is ASCII, so a character may start after it.
+pub four-last : (s : List ℕ) (from v : ℕ) → four (drop from s) ≡ Some v
+    → (last : ℕ) × (get_elem? s (from + 3) ≡ Some last) × (last < 128)
+four-last s from v is =
+  let it = last-digit (hex_of (get_elem? (drop from s) 0)) (hex_of (get_elem? (drop from s) 1))
+        (hex_of (get_elem? (drop from s) 2)) (get_elem? (drop from s) 3) v is in
+  (it.0, sym (at-drop s from 3) ∙ it.1, it.2)
+
+pub four-at : (s : List ℕ) (at : ℕ)
+    → four (drop (at + 2) s)
+      ≡ number_of (hex_of (get_elem? s (at + 2))) (hex_of (get_elem? s (at + 3))) (hex_of (get_elem? s (at + 4)))
+          (hex_of (get_elem? s (at + 5)))
+four-at s at =
+  let zeroth : get_elem? (drop (at + 2) s) 0 ≡ get_elem? s (at + 2) = at-drop s (at + 2) 0 ∙ ap (get_elem? s) (omega) in
+  let first : get_elem? (drop (at + 2) s) 1 ≡ get_elem? s (at + 3) = at-drop s (at + 2) 1 ∙ ap (get_elem? s) (omega) in
+  let second : get_elem? (drop (at + 2) s) 2 ≡ get_elem? s (at + 4) = at-drop s (at + 2) 2 ∙ ap (get_elem? s) (omega) in
+  let third : get_elem? (drop (at + 2) s) 3 ≡ get_elem? s (at + 5) = at-drop s (at + 2) 3 ∙ ap (get_elem? s) (omega) in
+  rw (zeroth, first, second, third) refl
+
+-- What a front of a text and the reading of its rest come from.
+pub prepend-some : (front : List ℕ) (it : Option (List ℕ × List ℕ)) (text rest : List ℕ)
+    → prepend front it ≡ Some (text, rest)
+    → (later : List ℕ) × (it ≡ Some (later, rest)) × (text ≡ front ++ later)
+prepend-some front None text rest is = absurd grind
+prepend-some front (Some it) text rest is = (it.0, grind, grind)

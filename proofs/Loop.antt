@@ -1,0 +1,104 @@
+-- Copyright 2026 The jaws contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- That a text which is one string is read, and as that string.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Loop ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.jaws.crate.invariants use Begins, Ends
+from Rattle.jaws.crate.needs use parse-read-loop-at-preserved-goal
+from Rattle.jaws.crate.proofs.Steps use below-length
+from Rattle.jaws.specs.Documents use Is_string, Reads_string
+from Rattle.jaws.specs.Strings use string, unquoted, whole
+from Rattle.jaws.types use value-Document
+from RattleGenerated.Prelude use
+    Err, List, None, Ok, Option, Some, [], drop, inl, inr, length, refl, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, length-drop
+from std.Path use ap, subst, sym, ◌∙◌
+
+whole-some : (it : Option (List ℕ × List ℕ)) (text : List ℕ) → whole it ≡ Some text → it ≡ Some (text, [])
+whole-some None text is = absurd grind
+whole-some (Some (read, [])) text is = grind
+whole-some (Some (read, _ ∷ _)) text is = absurd grind
+
+-- A text that is one string starts with its quote, and ends with the string.
+opens : (s text : List ℕ) → unquoted s ≡ Some text → (get_elem? s 0 ≡ Some 34) × (string (drop 1 s) ≡ Some (text, []))
+opens [] text is = absurd grind
+opens (c ∷ s) text is =
+  let quote : c ≡ 34 = grind only is in
+  (ap Some quote, whole-some (string s) text (grind only (is, quote)))
+
+ends : (s : List ℕ) (at : ℕ) → drop at s ≡ [] → length s ≤ at
+ends s at empty = omega (length-drop at s, ap length empty)
+
+-- What the one step reads.
+pub step : (s text : List ℕ) (before after : value-Document) (end : ℕ) → unquoted s ≡ Some text
+    → before.source ≡ s → before.decoded ≡ [] → before.nodes ≡ [] → Reads_string s 0 before after (Ok end)
+    → (length s ≤ end) × Is_string after 0 text
+step s text before after end is source decoded nodes (found, reads, _, first) =
+  let both = sym (opens s text is).1 ∙ reads in
+  let same : found ≡ text = grind only both in
+  let empty : drop end s ≡ [] = grind only both in
+  (ends s end empty, subst (Is_string after 0) same (first source decoded nodes))
+
+pub never : (s text : List ℕ) (before after : value-Document) {error : _} → unquoted s ≡ Some text
+    → Reads_string s 0 before after (Err error) → ⊥
+never s text before after is none = grind only ((opens s text is).1, none)
+
+pub quote_first : (s text : List ℕ) → unquoted s ≡ Some text → get_elem? s 0 ≡ Some 34
+quote_first s text is = (opens s text is).0
+
+pub parse-read-loop-at-preserved {𝓁} : parse-read-loop-at-preserved-goal {𝓁}
+parse-read-loop-at-preserved known =
+  let before = known.loop-at.invariant in
+  let s = known.args.source.now in
+  let at = known.loop-at.at in
+  let c = known.element-bytes.value in
+  let within : at < length s =
+        omega only (known.loop-at-test.is, known.len.ensures.value, ap length known.as_bytes-bytes.ensures.same) in
+  let found : get_elem? s at ≡ Some c =
+        ap (λ it. get_elem? it at) (sym known.as_bytes-bytes.ensures.same) ∙ known.element-bytes.is in
+  (grind (known.if-ends.branch, known.skip_space-at-2.ensures.after, before.0), λ text some is. inr (elim (before.1 text some is) [
+      inr after ↦ absurd (omega only (after.0, within))
+    | inl start ↦
+        let quote : c ≡ 34 =
+              grind only (found, quote_first s text is, start.0) in
+        elim known.if-ends.branch [
+          inl way ↦ absurd (grind only (known.match-expect.branch, start.2, way.if-ends.is))
+        | inr way ↦ elim way.match-expect-else-ends.branch [
+            inl value ↦ elim value.after-if-byte-eq91.branch [
+              inl container ↦ absurd (grind only (container.after-if-byte-eq91-in-Value.branch, quote))
+            | inr read ↦
+                let document = known.loop-at.document in
+                let given : value-Document = record { source = value.if-not-in_object.document-source;
+                      decoded = value.if-not-in_object.document-decoded; nodes = value.if-not-in_object.document-nodes; } in
+                let counted : given ≡ document = elim value.if-not-in_object.branch [
+                    inl one ↦
+                      let kept = one.count_one.ensures.value start.3 in
+                      grind only (one.document-source-is, one.document-decoded-is, one.document-nodes-is, kept)
+                  | inr none ↦ grind only (none.document-source-is, none.document-decoded-is, none.document-nodes-is)
+                  ] in
+                let reads : Reads_string s 0 document read.borrow-scalar.new (Ok read.in_ok-at.field-0) =
+                      subst (λ d. Reads_string s 0 d read.borrow-scalar.new (Ok read.in_ok-at.field-0)) counted
+                        (subst (λ n. Reads_string s n given read.borrow-scalar.new (Ok read.in_ok-at.field-0)) start.0
+                          (subst (Reads_string s at given read.borrow-scalar.new) read.in_ok-at.is
+                            (read.scalar-at.ensures.string quote))) in
+                let done = step s text document read.borrow-scalar.new read.in_ok-at.field-0 is start.4 start.5 start.6 reads in
+                let kept : record { source = known.if-ends.document-source; decoded = known.if-ends.document-decoded;
+                      nodes = known.if-ends.document-nodes; } ≡ read.borrow-scalar.new =
+                      grind only (way.document-source-is, way.document-decoded-is, way.document-nodes-is,
+                        value.document-source-is, value.document-decoded-is, value.document-nodes-is,
+                        read.document-source-is, read.document-decoded-is, read.document-nodes-is) in
+                (omega only (done.0, known.skip_space-at-2.ensures.after, way.at-is, value.at-is, read.at-is),
+                  way.expect-is ∙ value.expect-is ∙ read.expect-is,
+                  way.nested-is ∙ value.nested-is ∙ read.nested-is ∙ start.3,
+                  subst (λ d. Is_string d 0 text) (sym kept) done.1)
+            ]
+          | inr (inl name) ↦ absurd (grind only (name.in-Name.is, start.2))
+          | inr (inr (inl colon)) ↦ absurd (grind only (colon.in-Colon.is, start.2))
+          | inr (inr (inr comma)) ↦ absurd (grind only (comma.in-AfterValue-expect.is, start.2))
+          ]
+        ]
+    ]))

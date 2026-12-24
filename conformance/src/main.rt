@@ -1,0 +1,172 @@
+// Copyright 2026 The jaws contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Runs jaws on JSONTestSuite's texts, the files in `test_parsing/`. A name that starts with `y_` says that a parser
+//! has to accept the text, `n_` that it has to refuse it, and `i_` that RFC 8259 leaves the choice: `CHOICES` has
+//! jaws's answer for each of those. Each text that it accepts is also written again by a `Writer`, value by value,
+//! and what comes out has to read back as the same values.
+
+#![dialect(Rust)]
+
+use jaws::{Document, JsonErrorKind, Kind, Options, Value, Writer};
+use std::fs;
+use std::process::ExitCode;
+
+/// How many texts a parser has to accept, and has to refuse.
+const ACCEPTED: usize = 95;
+const REFUSED: usize = 188;
+
+/// jaws's answer for each text of the RFC's choice: None if it accepts it, or why it does not.
+const CHOICES: [(&str, Option<JsonErrorKind>); 35] = [
+    // A number of any size is accepted, and kept as it was written. `as_f64` gives None if it is too large.
+    ("i_number_double_huge_neg_exp.json", None),
+    ("i_number_huge_exp.json", None),
+    ("i_number_neg_int_huge_exp.json", None),
+    ("i_number_pos_double_huge_exp.json", None),
+    ("i_number_real_neg_overflow.json", None),
+    ("i_number_real_pos_overflow.json", None),
+    ("i_number_real_underflow.json", None),
+    ("i_number_too_big_neg_int.json", None),
+    ("i_number_too_big_pos_int.json", None),
+    ("i_number_very_big_negative_int.json", None),
+    // Half a surrogate pair is no character.
+    ("i_object_key_lone_2nd_surrogate.json", Some(JsonErrorKind::LoneSurrogate)),
+    ("i_string_1st_surrogate_but_2nd_missing.json", Some(JsonErrorKind::LoneSurrogate)),
+    ("i_string_1st_valid_surrogate_2nd_invalid.json", Some(JsonErrorKind::LoneSurrogate)),
+    ("i_string_incomplete_surrogate_and_escape_valid.json", Some(JsonErrorKind::LoneSurrogate)),
+    ("i_string_incomplete_surrogate_pair.json", Some(JsonErrorKind::LoneSurrogate)),
+    ("i_string_incomplete_surrogates_escape_valid.json", Some(JsonErrorKind::LoneSurrogate)),
+    ("i_string_invalid_lonely_surrogate.json", Some(JsonErrorKind::LoneSurrogate)),
+    ("i_string_invalid_surrogate.json", Some(JsonErrorKind::LoneSurrogate)),
+    ("i_string_inverted_surrogates_U+1D11E.json", Some(JsonErrorKind::LoneSurrogate)),
+    ("i_string_lone_second_surrogate.json", Some(JsonErrorKind::LoneSurrogate)),
+    // JSON is UTF-8, by the RFC's section 8.1.
+    ("i_string_UTF-16LE_with_BOM.json", Some(JsonErrorKind::InvalidUtf8)),
+    ("i_string_UTF-8_invalid_sequence.json", Some(JsonErrorKind::InvalidUtf8)),
+    ("i_string_UTF8_surrogate_U+D800.json", Some(JsonErrorKind::InvalidUtf8)),
+    ("i_string_invalid_utf-8.json", Some(JsonErrorKind::InvalidUtf8)),
+    ("i_string_iso_latin_1.json", Some(JsonErrorKind::InvalidUtf8)),
+    ("i_string_lone_utf8_continuation_byte.json", Some(JsonErrorKind::InvalidUtf8)),
+    ("i_string_not_in_unicode_range.json", Some(JsonErrorKind::InvalidUtf8)),
+    ("i_string_overlong_sequence_2_bytes.json", Some(JsonErrorKind::InvalidUtf8)),
+    ("i_string_overlong_sequence_6_bytes.json", Some(JsonErrorKind::InvalidUtf8)),
+    ("i_string_overlong_sequence_6_bytes_null.json", Some(JsonErrorKind::InvalidUtf8)),
+    ("i_string_truncated-utf-8.json", Some(JsonErrorKind::InvalidUtf8)),
+    ("i_string_utf16BE_no_BOM.json", Some(JsonErrorKind::InvalidUtf8)),
+    ("i_string_utf16LE_no_BOM.json", Some(JsonErrorKind::InvalidUtf8)),
+    // Deeper than `MAX_DEPTH`.
+    ("i_structure_500_nested_arrays.json", Some(JsonErrorKind::TooDeep)),
+    // A byte order mark is no whitespace.
+    ("i_structure_UTF-8_BOM_empty_object.json", Some(JsonErrorKind::UnexpectedByte)),
+];
+
+/// The texts to accept that jaws accepts only with `allow_repeated_names`: RFC 8259 says that names should not repeat.
+const REPEATING: [&str; 2] = ["y_object_duplicated_key.json", "y_object_duplicated_key_and_value.json"];
+
+/// How a text is read.
+fn read(text: &[u8]) -> Result<Document, jaws::JsonError> {
+    Options::new().allow_repeated_names().parse(text)
+}
+
+/// A step of writing a document again.
+enum Step<'a> {
+    Name(&'a str),
+    Value(Value<'a>),
+    EndArray,
+    EndObject,
+}
+
+/// The same values, written by a `Writer`.
+fn written(document: &Document, mut out: Writer) -> String {
+    let mut steps = vec![Step::Value(document.root())];
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Name(name) => out.name(name),
+            Step::EndArray => out.end_array(),
+            Step::EndObject => out.end_object(),
+            Step::Value(value) => match value.kind() {
+                Kind::Null => out.null(),
+                Kind::Bool => out.bool(value.as_bool().expect("a bool")),
+                Kind::Number => out.value(value),
+                Kind::String => out.string(value.as_str().expect("a string")),
+                Kind::Array => {
+                    out.begin_array();
+                    steps.push(Step::EndArray);
+                    let mut inside: Vec<Value<'_>> = value.elements().collect();
+                    assert!(inside.len() == value.len(), "an array of another length");
+                    while let Some(element) = inside.pop() {
+                        steps.push(Step::Value(element));
+                    }
+                }
+                Kind::Object => {
+                    out.begin_object();
+                    steps.push(Step::EndObject);
+                    let mut inside: Vec<(&str, Value<'_>)> = value.members().collect();
+                    assert!(inside.len() == value.len(), "an object of another length");
+                    while let Some((name, member)) = inside.pop() {
+                        steps.push(Step::Value(member));
+                        steps.push(Step::Name(name));
+                    }
+                }
+            },
+        }
+    }
+    out.finish().expect("one value").into_string()
+}
+
+/// Whether what a `Writer` makes of the document, on one line and indented, reads back as the same values.
+fn survives(document: &Document) -> bool {
+    let line = written(document, Writer::new());
+    let lines = written(document, Writer::indented(2));
+    [line.as_str(), lines.as_str()].iter().all(|text| match read(text.as_bytes()) {
+        Ok(again) => written(&again, Writer::new()) == line,
+        Err(_) => false,
+    })
+}
+
+fn main() -> ExitCode {
+    let mut names = Vec::new();
+    for entry in fs::read_dir("test_parsing").expect("the folder test_parsing") {
+        let name = entry.expect("an entry").file_name().into_string().expect("a name in UTF-8");
+        if name.ends_with(".json") {
+            names.push(name);
+        }
+    }
+    names.sort();
+    let (mut accepted, mut refused, mut chosen, mut failed) = (0, 0, 0, 0);
+    for name in &names {
+        let name = name.as_str();
+        let text = fs::read(format!("test_parsing/{name}")).expect("a readable file");
+        let result = read(&text);
+        let answer = match &result {
+            Ok(_) => None,
+            Err(error) => Some(error.kind()),
+        };
+        let is_right = if name.starts_with("y_") {
+            accepted += 1;
+            let refusal = jaws::parse(&text).err().map(|error| error.kind());
+            let expected = if REPEATING.contains(&name) { Some(JsonErrorKind::RepeatedName) } else { None };
+            answer.is_none() && refusal == expected
+        } else if name.starts_with("n_") {
+            refused += 1;
+            answer.is_some()
+        } else {
+            chosen += 1;
+            CHOICES.iter().any(|choice| choice.0 == name && choice.1 == answer)
+        };
+        let holds = match &result {
+            Ok(document) => survives(document),
+            Err(error) => error.offset() <= text.len(),
+        };
+        if !is_right || !holds {
+            failed += 1;
+            println!("failed: {name}: {answer:?}, {}", if holds { "a wrong answer" } else { "not written as it was read" });
+        }
+    }
+    if (accepted, refused, chosen) != (ACCEPTED, REFUSED, CHOICES.len()) {
+        println!("failed: {accepted} texts to accept, {refused} to refuse and {chosen} of choice are not the suite");
+        return ExitCode::FAILURE;
+    }
+    println!("{accepted} accepted, {refused} refused, {chosen} answered as written down; {failed} failed");
+    if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}

@@ -1,0 +1,263 @@
+// Copyright 2026 The jaws contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A parsed text, and its values.
+
+use std::string::String;
+use std::vec::Vec;
+
+ghost { from native.List use get_elem? };
+
+/// What a value is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Null,
+    Bool,
+    Number,
+    String,
+    Array,
+    Object,
+}
+
+/// What a node is: a value, or the name of the value after it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shape {
+    Null,
+    False,
+    True,
+    Number,
+    /// A string that stands in the source as it is.
+    Plain,
+    /// A string with escapes, which the document's `decoded` holds.
+    Escaped,
+    Array,
+    Object,
+}
+
+/// Nodes are in the order of the text: an array is followed by its elements, and an object by each member's name
+/// and value, with all that is inside them.
+#[derive(Clone, Copy)]
+pub(crate) struct Node {
+    pub(crate) shape: Shape,
+    /// Where it stands in the source, with its quotes or brackets.
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    /// A string's text, from `low` to `high` in the source or in `decoded`. For an array or object, the number of
+    /// its elements or members, and the index of the node after all that is inside it.
+    pub(crate) low: usize,
+    pub(crate) high: usize,
+}
+
+/// A parsed text. It owns all it needs, so the source can go.
+#[derive(Drop)]
+pub struct Document {
+    pub(crate) source: String,
+    pub(crate) decoded: String,
+    pub(crate) nodes: Vec<Node>,
+}
+
+impl Document {
+    /// The value that the text is.
+    pub fn root(&self) -> Value<'_>
+        ensures { result ≡ record { document = self; index = 0; } }
+    {
+        Value { document: self, index: 0 }
+    }
+
+    pub(crate) fn node(&self, index: usize) -> Option<Node>
+        ensures { result ≡ get_elem? self.now.nodes index }
+    {
+        match self.nodes.get(index) {
+            Some(node) => Some(*node),
+            None => None,
+        }
+    }
+
+    /// The text of the string or name at `index`.
+    pub(crate) fn string(&self, index: usize) -> Option<&str>
+        ensures {
+            (text : List ℕ) → specs.Is_string self.now index text → result ≡ Some (record { now = text })
+        }
+    {
+        let node = self.node(index)?;
+        match node.shape {
+            Shape::Plain => self.source.as_str().get(node.low..node.high),
+            Shape::Escaped => self.decoded.as_str().get(node.low..node.high),
+            _ => None,
+        }
+    }
+
+    /// The index of the node after the value at `index` and all that is inside it.
+    pub(crate) fn after(&self, index: usize) -> Option<usize> {
+        let node = self.node(index)?;
+        match node.shape {
+            Shape::Array | Shape::Object => Some(node.high),
+            _ => index.checked_add(1),
+        }
+    }
+}
+
+/// One value of a document. A copy costs nothing.
+#[derive(Clone, Copy)]
+pub struct Value<'a> {
+    document: &'a Document,
+    index: usize,
+}
+
+impl<'a> Value<'a> {
+    fn shape(self) -> Shape {
+        match self.document.node(self.index) {
+            Some(node) => node.shape,
+            None => Shape::Null,
+        }
+    }
+
+    pub fn kind(self) -> Kind {
+        match self.shape() {
+            Shape::Null => Kind::Null,
+            Shape::False | Shape::True => Kind::Bool,
+            Shape::Number => Kind::Number,
+            Shape::Plain | Shape::Escaped => Kind::String,
+            Shape::Array => Kind::Array,
+            Shape::Object => Kind::Object,
+        }
+    }
+
+    pub fn is_null(self) -> bool {
+        self.shape() == Shape::Null
+    }
+
+    pub fn as_bool(self) -> Option<bool> {
+        match self.shape() {
+            Shape::False => Some(false),
+            Shape::True => Some(true),
+            _ => None,
+        }
+    }
+
+    /// A string's text, without its escapes.
+    pub fn as_str(self) -> Option<&'a str>
+        ensures {
+            (text : List ℕ) → specs.Is_string self.document.now self.index text → result ≡ Some (record { now = text })
+        }
+    {
+        self.document.string(self.index)
+    }
+
+    /// A number written with digits alone, if it fits.
+    pub fn as_u64(self) -> Option<u64> {
+        self.number_text()?.parse::<u64>().ok()
+    }
+
+    /// A number written with digits alone, or a minus sign and digits, if it fits.
+    pub fn as_i64(self) -> Option<i64> {
+        self.number_text()?.parse::<i64>().ok()
+    }
+
+    /// The double nearest to a number, or None if that is infinite.
+    pub fn as_f64(self) -> Option<f64> {
+        let value = self.number_text()?.parse::<f64>().ok()?;
+        if value.is_finite() { Some(value) } else { None }
+    }
+
+    /// A number as it was written.
+    pub fn number_text(self) -> Option<&'a str> {
+        if self.shape() == Shape::Number { Some(self.text()) } else { None }
+    }
+
+    /// The value as it was written, with the whitespace inside it.
+    pub fn text(self) -> &'a str {
+        match self.document.node(self.index) {
+            Some(node) => self.document.source.as_str().get(node.start..node.end).unwrap_or(""),
+            None => "",
+        }
+    }
+
+    /// How many elements an array has, or members an object; 0 for other kinds.
+    pub fn len(self) -> usize {
+        match self.document.node(self.index) {
+            Some(node) => match node.shape {
+                Shape::Array | Shape::Object => node.low,
+                _ => 0,
+            },
+            None => 0,
+        }
+    }
+
+    /// The value of an object's member `name`. If names repeat, the last one's.
+    pub fn get(self, name: &str) -> Option<Value<'a>> {
+        let mut found = None;
+        let mut members = self.members();
+        while let Some((its_name, value)) = members.step() {
+            if its_name == name {
+                found = Some(value);
+            }
+        }
+        found
+    }
+
+    /// An array's elements, in order; none for other kinds.
+    pub fn elements(self) -> Elements<'a> {
+        let left = if self.shape() == Shape::Array { self.len() } else { 0 };
+        Elements { document: self.document, at: self.index.saturating_add(1), left }
+    }
+
+    /// An object's members, in order; none for other kinds.
+    pub fn members(self) -> Members<'a> {
+        let left = if self.shape() == Shape::Object { self.len() } else { 0 };
+        Members { document: self.document, at: self.index.saturating_add(1), left }
+    }
+}
+
+/// The elements of an array.
+#[derive(Clone, Copy)]
+pub struct Elements<'a> {
+    document: &'a Document,
+    at: usize,
+    left: usize,
+}
+
+impl<'a> Iterator for Elements<'a> {
+    type Item = Value<'a>;
+
+    fn next(&mut self) -> Option<Value<'a>> {
+        if self.left == 0 {
+            return None;
+        }
+        let index = self.at;
+        self.at = self.document.after(index)?;
+        self.left -= 1;
+        Some(Value { document: self.document, index })
+    }
+}
+
+/// The members of an object: each one's name and value.
+#[derive(Clone, Copy)]
+pub struct Members<'a> {
+    document: &'a Document,
+    at: usize,
+    left: usize,
+}
+
+impl<'a> Members<'a> {
+    fn step(&mut self) -> Option<(&'a str, Value<'a>)>
+        ensures { (it : _) → result ≡ Some it → self.new.left < self.old.left }
+    {
+        if self.left == 0 {
+            return None;
+        }
+        let name = self.document.string(self.at)?;
+        let index = self.at.checked_add(1)?;
+        self.at = self.document.after(index)?;
+        self.left -= 1;
+        Some((name, Value { document: self.document, index }))
+    }
+}
+
+impl<'a> Iterator for Members<'a> {
+    type Item = (&'a str, Value<'a>);
+
+    fn next(&mut self) -> Option<(&'a str, Value<'a>)> {
+        self.step()
+    }
+}

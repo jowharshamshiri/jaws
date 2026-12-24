@@ -1,0 +1,57 @@
+-- Copyright 2026 The jaws contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the contracts of the reading functions say of the text and of the document.
+
+pub from Rattle.core.specs.Text.Str use IsBoundary, IsRange
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.jaws.specs.Strings use escape, prepend, string, unquoted
+from Rattle.jaws.types use error-JsonError, value-Document, value-Shape
+from RattleGenerated.Prelude use
+    Err, List, None, Ok, Option, Result, Some, [], drop, take, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?
+
+abbrev pub between : List ℕ → ℕ → ℕ → List ℕ
+between s start end = drop start (take end s)
+
+abbrev pub is_ok : Result ℕ error-JsonError → Option ℕ
+is_ok (Ok it) = Some it
+is_ok (Err _) = None
+
+-- The byte at `at` is no character that stands for itself in a string.
+abbrev pub Stops : List ℕ → ℕ → Type 0
+Stops s at = (c : ℕ) → get_elem? s at ≡ Some c → (c < 32) ⊎ (c ≡ 34) ⊎ (c ≡ 92)
+
+-- The answer to the escape whose backslash is at `at`: its character and the index after it, which follows an ASCII character.
+abbrev pub Escapes : List ℕ → ℕ → Result (ℕ × ℕ) error-JsonError → Type 0
+Escapes s at (Ok it) =
+  (count : ℕ) × (escape (drop (at + 1) s) ≡ Some (it.0, count)) × (it.1 ≡ at + 1 + count)
+  × ((c : ℕ) × (get_elem? s (at + count) ≡ Some c) × (c < 128))
+Escapes s at (Err _) = escape (drop (at + 1) s) ≡ None
+
+-- What reading the string whose inside starts at `from` appends to what was decoded before, and where that string ends.
+abbrev pub Decodes : List ℕ → ℕ → (before after : List ℕ) → Result ℕ error-JsonError → Type 0
+Decodes s from before after (Ok end) = prepend before (string (drop from s)) ≡ Some (after, drop end s)
+Decodes s from before after (Err _) = string (drop from s) ≡ None
+
+-- The node at `index` is the string `text`.
+abbrev pub Is_string : value-Document → ℕ → List ℕ → Type 0
+Is_string document index text =
+  (node : _) × (get_elem? document.nodes index ≡ Some node)
+  × (((node.shape ≡ value-Shape.Plain) × IsRange document.source node.low node.high
+        × (between document.source node.low node.high ≡ text))
+    ⊎ ((node.shape ≡ value-Shape.Escaped) × IsRange document.decoded node.low node.high
+        × (between document.decoded node.low node.high ≡ text)))
+
+-- What reading the string whose first quote is at `at` gives. The document keeps its source, and if it was empty, its first node is
+-- the string.
+abbrev pub Reads_string : List ℕ → ℕ → (before after : value-Document) → Result ℕ error-JsonError → Type 0
+Reads_string s at before after (Ok end) =
+  (text : List ℕ) × (string (drop (at + 1) s) ≡ Some (text, drop end s)) × (after.source ≡ before.source)
+  × (before.source ≡ s → before.decoded ≡ [] → before.nodes ≡ [] → Is_string after 0 text)
+Reads_string s at before after (Err _) = string (drop (at + 1) s) ≡ None
+
+-- A text that is the JSON string `text` and nothing else is read, and its root is that string.
+abbrev pub Reads_quoted : List ℕ → Result value-Document error-JsonError → Type 0
+Reads_quoted s result =
+  (text : List ℕ) → IsUtf8 s → unquoted s ≡ Some text → (document : _) × (result ≡ Ok document) × Is_string document 0 text

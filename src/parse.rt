@@ -1,0 +1,506 @@
+// Copyright 2026 The jaws contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reading a text into a document.
+
+use crate::error::{JsonError, JsonErrorKind};
+use crate::value::{Document, Node, Shape};
+use std::string::String;
+use std::vec::Vec;
+
+ghost { from native.List use get_elem? };
+
+/// How deep arrays and objects may nest, unless `Options::max_depth` says otherwise.
+pub const MAX_DEPTH: usize = 128;
+
+/// Reads a text that is one JSON value, with whitespace around it or none.
+pub fn parse(text: &[u8]) -> Result<Document, JsonError>
+    ensures { specs.Reads_quoted text.now result }
+{
+    Options::new().parse(text)
+}
+
+/// The limits of a reading.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    max_depth: usize,
+    max_values: usize,
+    allows_repeated_names: bool,
+}
+
+impl Options {
+    /// `MAX_DEPTH`, any number of values, and no repeated names.
+    pub fn new() -> Options
+        ensures { 0 < result.max_values }
+    {
+        Options { max_depth: MAX_DEPTH, max_values: usize::MAX, allows_repeated_names: false }
+    }
+
+    /// How deep arrays and objects may nest. At 0 the text has neither.
+    pub fn max_depth(self, depth: usize) -> Options {
+        Options { max_depth: depth, ..self }
+    }
+
+    /// How many values the text may have, those inside others counted too.
+    pub fn max_values(self, count: usize) -> Options {
+        Options { max_values: count, ..self }
+    }
+
+    /// Lets an object have several members of one name. `Value::get` then gives the last.
+    pub fn allow_repeated_names(self) -> Options {
+        Options { allows_repeated_names: true, ..self }
+    }
+
+    pub fn parse(self, text: &[u8]) -> Result<Document, JsonError>
+        ensures { 0 < self.max_values → specs.Reads_quoted text.now result }
+    {
+        match str::from_utf8(text) {
+            Ok(source) => read(self, source),
+            Err(error) => Err(JsonError::new(JsonErrorKind::InvalidUtf8, error.valid_up_to())),
+        }
+    }
+}
+
+/// What may come next.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Expect {
+    Value,
+    /// A value, or the end of an empty array.
+    ValueOrEnd,
+    Name,
+    /// A name, or the end of an empty object.
+    NameOrEnd,
+    Colon,
+    /// A comma or the end of the innermost array or object; after the whole value, nothing.
+    AfterValue,
+}
+
+fn read(options: Options, source: &str) -> Result<Document, JsonError>
+    ensures { 0 < options.max_values → specs.Reads_quoted source.now result }
+{
+    let bytes = source.as_bytes();
+    let mut document = Document { source: String::from(source), decoded: String::new(), nodes: Vec::new() };
+    // The nodes of the arrays and objects that are open.
+    let mut nested: Vec<usize> = Vec::new();
+    let mut in_object = false;
+    let mut values = 0;
+    let mut expect = Expect::Value;
+    let mut at = skip_space(bytes, 0);
+    while at < bytes.len() {
+        let byte = bytes[at];
+        let ends = match expect {
+            Expect::ValueOrEnd => byte == b']',
+            Expect::NameOrEnd => byte == b'}',
+            Expect::AfterValue => nested.len() > 0 && byte == (if in_object { b'}' } else { b']' }),
+            _ => false,
+        };
+        if ends {
+            let Some(index) = nested.pop() else { return Err(JsonError::new(JsonErrorKind::UnexpectedByte, at)) };
+            at += 1;
+            close(&mut document, index, at, options.allows_repeated_names)?;
+            in_object = is_object(&document, &nested);
+            expect = Expect::AfterValue;
+        } else {
+            match expect {
+                Expect::Value | Expect::ValueOrEnd => {
+                    if values >= options.max_values {
+                        return Err(JsonError::new(JsonErrorKind::TooManyValues, at));
+                    }
+                    values += 1;
+                    if !in_object {
+                        count_one(&mut document, &nested);
+                    }
+                    if byte == b'[' || byte == b'{' {
+                        if nested.len() >= options.max_depth {
+                            return Err(JsonError::new(JsonErrorKind::TooDeep, at));
+                        }
+                        in_object = byte == b'{';
+                        let shape = if in_object { Shape::Object } else { Shape::Array };
+                        nested.push(document.nodes.len());
+                        document.nodes.push(Node { shape, start: at, end: at, low: 0, high: 0 });
+                        at += 1;
+                        expect = if in_object { Expect::NameOrEnd } else { Expect::ValueOrEnd };
+                    } else {
+                        at = scalar(source, at, byte, &mut document)?;
+                        expect = Expect::AfterValue;
+                    }
+                }
+                Expect::Name | Expect::NameOrEnd => {
+                    if byte != b'"' {
+                        return Err(JsonError::new(JsonErrorKind::UnexpectedByte, at));
+                    }
+                    count_one(&mut document, &nested);
+                    at = string(source, at, &mut document)?;
+                    expect = Expect::Colon;
+                }
+                Expect::Colon => {
+                    if byte != b':' {
+                        return Err(JsonError::new(JsonErrorKind::UnexpectedByte, at));
+                    }
+                    at += 1;
+                    expect = Expect::Value;
+                }
+                Expect::AfterValue => {
+                    if nested.len() == 0 {
+                        return Err(JsonError::new(JsonErrorKind::TrailingData, at));
+                    }
+                    if byte != b',' {
+                        return Err(JsonError::new(JsonErrorKind::UnexpectedByte, at));
+                    }
+                    at += 1;
+                    expect = if in_object { Expect::Name } else { Expect::Value };
+                }
+            }
+        }
+        at = skip_space(bytes, at);
+    }
+    if expect != Expect::AfterValue || nested.len() > 0 {
+        return Err(JsonError::new(JsonErrorKind::UnexpectedEnd, bytes.len()));
+    }
+    Ok(document)
+}
+
+/// The index of the first byte at or after `from` that is not whitespace.
+fn skip_space(bytes: &[u8], from: usize) -> usize
+    ensures after { from ≤ result }
+    ensures stays { get_elem? bytes.now from ≡ Some 34 → result ≡ from }
+{
+    let mut at = from;
+    while at < bytes.len() && (bytes[at] == b' ' || bytes[at] == b'\n' || bytes[at] == b'\r' || bytes[at] == b'\t') {
+        at += 1;
+    }
+    at
+}
+
+/// Whether the innermost of the open nodes is an object.
+fn is_object(document: &Document, nested: &Vec<usize>) -> bool {
+    match nested.last() {
+        Some(&index) => match document.node(index) {
+            Some(node) => node.shape == Shape::Object,
+            None => false,
+        },
+        None => false,
+    }
+}
+
+/// Counts one more element or member of the innermost of the open nodes.
+fn count_one(document: &mut Document, nested: &Vec<usize>)
+    ensures { nested.now ≡ [] → document.new ≡ document.old }
+{
+    if let Some(&index) = nested.last() {
+        if let Some(node) = document.node(index) {
+            document.nodes[index] = Node { low: node.low.saturating_add(1), ..node };
+        }
+    }
+}
+
+/// Ends the array or object at `index`, whose last byte is before `end`, and refuses names that repeat.
+fn close(document: &mut Document, index: usize, end: usize, allows_repeated_names: bool) -> Result<(), JsonError> {
+    let after = document.nodes.len();
+    let Some(node) = document.node(index) else { return Ok(()) };
+    document.nodes[index] = Node { end, high: after, ..node };
+    if node.shape == Shape::Object && node.low > 1 && !allows_repeated_names {
+        if let Some(at) = repeated_name(document, index, node.low) {
+            return Err(JsonError::new(JsonErrorKind::RepeatedName, at));
+        }
+    }
+    Ok(())
+}
+
+/// A member's name, and where it stands in the source.
+#[derive(Clone, Copy)]
+struct Name<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+/// Where the first name stands that an earlier member of the object at `index` has too.
+fn repeated_name(document: &Document, index: usize, count: usize) -> Option<usize> {
+    let mut names: Vec<Name<'_>> = Vec::new();
+    let mut at = index.checked_add(1)?;
+    let mut left = count;
+    while left > 0 {
+        let node = document.node(at)?;
+        names.push(Name { text: document.string(at)?, at: node.start });
+        at = document.after(at.checked_add(1)?)?;
+        left -= 1;
+    }
+    names.sort_unstable_by(|a, b| a.text.cmp(b.text).then(a.at.cmp(&b.at)));
+    let mut first = None;
+    let mut i = 1;
+    while i < names.len() {
+        if names[i].text == names[i - 1].text {
+            let at = names[i].at;
+            first = match first {
+                Some(earlier) if earlier < at => Some(earlier),
+                _ => Some(at),
+            };
+        }
+        i += 1;
+    }
+    first
+}
+
+/// Reads the value at `at` that is no array or object, and returns the index after it.
+fn scalar(source: &str, at: usize, byte: u8, document: &mut Document) -> Result<usize, JsonError>
+    requires within { at < length source.now }
+    requires value { get_elem? source.now at ≡ Some byte }
+    ensures moves { (end : ℕ) → result ≡ Ok end → at < end }
+    ensures string { byte ≡ 34 → specs.Reads_string source.now at document.old document.new result }
+{
+    if byte == b'"' {
+        return string(source, at, document);
+    }
+    let bytes = source.as_bytes();
+    let (shape, end) = if byte == b'-' || is_digit(byte) {
+        (Shape::Number, number(bytes, at)?)
+    } else if byte == b'n' {
+        (Shape::Null, literal(bytes, at, b"ull")?)
+    } else if byte == b't' {
+        (Shape::True, literal(bytes, at, b"rue")?)
+    } else if byte == b'f' {
+        (Shape::False, literal(bytes, at, b"alse")?)
+    } else {
+        return Err(JsonError::new(JsonErrorKind::UnexpectedByte, at));
+    };
+    document.nodes.push(Node { shape, start: at, end, low: 0, high: 0 });
+    Ok(end)
+}
+
+/// The index after a word whose first letter is at `at`, and whose others are `rest`.
+fn literal(bytes: &[u8], at: usize, rest: &[u8]) -> Result<usize, JsonError>
+    requires { at < length bytes.now }
+    ensures { (end : ℕ) → result ≡ Ok end → at < end }
+{
+    let from = at + 1;
+    let mut i = 0;
+    while i < rest.len() {
+        if from + i >= bytes.len() {
+            return Err(JsonError::new(JsonErrorKind::UnexpectedEnd, bytes.len()));
+        }
+        if bytes[from + i] != rest[i] {
+            return Err(JsonError::new(JsonErrorKind::UnexpectedByte, from + i));
+        }
+        i += 1;
+    }
+    Ok(from + i)
+}
+
+/// Whether the byte at `at` is there and is `wanted`.
+fn is_byte(bytes: &[u8], at: usize, wanted: u8) -> bool
+    ensures value { result ≡ specs.is_at (get_elem? bytes.now at) wanted }
+    ensures within { result ≡ true → at < length bytes.now }
+{
+    at < bytes.len() && bytes[at] == wanted
+}
+
+fn is_digit(byte: u8) -> bool {
+    byte >= b'0' && byte <= b'9'
+}
+
+/// The index after the digits at `from`.
+fn digits(bytes: &[u8], from: usize) -> usize
+    ensures { from ≤ result }
+{
+    let mut at = from;
+    while at < bytes.len() && is_digit(bytes[at]) {
+        at += 1;
+    }
+    at
+}
+
+/// The index after the digits at `from`, of which there has to be one.
+fn some_digits(bytes: &[u8], from: usize) -> Result<usize, JsonError>
+    ensures { (end : ℕ) → result ≡ Ok end → from < end }
+{
+    let end = digits(bytes, from);
+    if end > from {
+        Ok(end)
+    } else if from >= bytes.len() {
+        Err(JsonError::new(JsonErrorKind::UnexpectedEnd, bytes.len()))
+    } else {
+        Err(JsonError::new(JsonErrorKind::InvalidNumber, from))
+    }
+}
+
+/// The index after the number at `from`.
+fn number(bytes: &[u8], from: usize) -> Result<usize, JsonError>
+    ensures { (end : ℕ) → result ≡ Ok end → from < end }
+{
+    let start = if is_byte(bytes, from, b'-') { from + 1 } else { from };
+    let mut at = some_digits(bytes, start)?;
+    if at - start > 1 && is_byte(bytes, start, b'0') {
+        return Err(JsonError::new(JsonErrorKind::InvalidNumber, start));
+    }
+    if is_byte(bytes, at, b'.') {
+        at = some_digits(bytes, at + 1)?;
+    }
+    if is_byte(bytes, at, b'e') || is_byte(bytes, at, b'E') {
+        at += 1;
+        if is_byte(bytes, at, b'+') || is_byte(bytes, at, b'-') {
+            at += 1;
+        }
+        at = some_digits(bytes, at)?;
+    }
+    Ok(at)
+}
+
+/// Reads the string whose first quote is at `at`, and returns the index after its last.
+fn string(source: &str, at: usize, document: &mut Document) -> Result<usize, JsonError>
+    requires within { at < length source.now }
+    requires value { get_elem? source.now at ≡ Some 34 }
+    ensures moves { (end : ℕ) → result ≡ Ok end → at < end }
+    ensures string { specs.Reads_string source.now at document.old document.new result }
+{
+    let bytes = source.as_bytes();
+    let from = at + 1;
+    let run = plain_run(bytes, from);
+    if run < bytes.len() && bytes[run] == b'"' {
+        document.nodes.push(Node { shape: Shape::Plain, start: at, end: run + 1, low: from, high: run });
+        return Ok(run + 1);
+    }
+    let low = document.decoded.len();
+    let end = decode(source, from, run, &mut document.decoded)?;
+    let high = document.decoded.len();
+    document.nodes.push(Node { shape: Shape::Escaped, start: at, end, low, high });
+    Ok(end)
+}
+
+/// The index of the first byte at or after `from` that ends a run of characters which stand for themselves.
+fn plain_run(bytes: &[u8], from: usize) -> usize
+    requires { from ≤ length bytes.now }
+    ensures bounds { (from ≤ result) × (result ≤ length bytes.now) }
+    ensures reads {
+        specs.string (drop from bytes.now)
+        ≡ specs.prepend (specs.between bytes.now from result) (specs.string (drop result bytes.now))
+    }
+    ensures stops { specs.Stops bytes.now result }
+{
+    let mut at = from;
+    while at < bytes.len() && bytes[at] >= 0x20 && bytes[at] != b'"' && bytes[at] != b'\\' {
+        at += 1;
+    }
+    at
+}
+
+/// Appends to `decoded` the text of the string that starts at `from`, whose first run of plain characters ends at
+/// `run`. Returns the index after its last quote.
+fn decode(source: &str, from: usize, run: usize, decoded: &mut String) -> Result<usize, JsonError>
+    requires bounds { (from ≤ run) × (run ≤ length source.now) }
+    requires reads {
+        specs.string (drop from source.now)
+        ≡ specs.prepend (specs.between source.now from run) (specs.string (drop run source.now))
+    }
+    requires stops { specs.Stops source.now run }
+    requires starts { specs.IsBoundary source.now from }
+    ensures moves { (end : ℕ) → result ≡ Ok end → run < end }
+    ensures string { specs.Decodes source.now from decoded.old decoded.new result }
+{
+    let bytes = source.as_bytes();
+    let mut start = from;
+    let mut at = run;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte < 0x20 {
+            return Err(JsonError::new(JsonErrorKind::ControlCharacter, at));
+        }
+        decoded.push_str(&source[start..at]);
+        if byte == b'"' {
+            return Ok(at + 1);
+        }
+        let (character, end) = escape(bytes, at)?;
+        decoded.push(character);
+        start = end;
+        at = plain_run(bytes, end);
+    }
+    Err(JsonError::new(JsonErrorKind::UnexpectedEnd, bytes.len()))
+}
+
+/// The character of the escape whose backslash is at `at`, and the index after it.
+fn escape(bytes: &[u8], at: usize) -> Result<(char, usize), JsonError>
+    requires { at < length bytes.now }
+    ensures moves { (it : _) → result ≡ Ok it → at < it.1 }
+    ensures reads { specs.Escapes bytes.now at result }
+{
+    if at + 1 >= bytes.len() {
+        return Err(JsonError::new(JsonErrorKind::UnexpectedEnd, bytes.len()));
+    }
+    let character = match bytes[at + 1] {
+        b'"' => '"',
+        b'\\' => '\\',
+        b'/' => '/',
+        b'b' => '\u{8}',
+        b'f' => '\u{c}',
+        b'n' => '\n',
+        b'r' => '\r',
+        b't' => '\t',
+        b'u' => return unicode_escape(bytes, at),
+        _ => return Err(JsonError::new(JsonErrorKind::InvalidEscape, at)),
+    };
+    Ok((character, at + 2))
+}
+
+/// The same, for `\uXXXX` or the two of a surrogate pair.
+fn unicode_escape(bytes: &[u8], at: usize) -> Result<(char, usize), JsonError>
+    requires within { at + 1 < length bytes.now }
+    requires value { get_elem? bytes.now (at + 1) ≡ Some 117 }
+    ensures moves { (it : _) → result ≡ Ok it → at < it.1 }
+    ensures reads { specs.Escapes bytes.now at result }
+{
+    let unit = four_digits(bytes, at)?;
+    if let Some(character) = char::from_u32(unit) {
+        return Ok((character, at + 6));
+    }
+    // A high half and a low one, each of ten bits.
+    if unit >= 0xd800 && unit < 0xdc00 && is_byte(bytes, at + 6, b'\\') && is_byte(bytes, at + 7, b'u') {
+        let low = four_digits(bytes, at + 6)?;
+        if low >= 0xdc00 && low < 0xe000 {
+            if let Some(character) = char::from_u32(0x10000 + (unit - 0xd800) * 0x400 + (low - 0xdc00)) {
+                return Ok((character, at + 12));
+            }
+        }
+    }
+    Err(JsonError::new(JsonErrorKind::LoneSurrogate, at))
+}
+
+/// The value of the four hexadecimal digits of the `\uXXXX` at `at`.
+fn four_digits(bytes: &[u8], at: usize) -> Result<u32, JsonError>
+    requires { at + 1 < length bytes.now }
+    ensures small { (value : ℕ) → result ≡ Ok value → (value < 65536) × (at + 6 ≤ length bytes.now) }
+    ensures reads { specs.is_ok result ≡ specs.four (drop (at + 2) bytes.now) }
+{
+    let a = digit_at(bytes, at + 2, at)?;
+    let b = digit_at(bytes, at + 3, at)?;
+    let c = digit_at(bytes, at + 4, at)?;
+    let d = digit_at(bytes, at + 5, at)?;
+    Ok(((a * 16 + b) * 16 + c) * 16 + d)
+}
+
+/// The value of the hexadecimal digit at `at`, in the escape whose backslash is at `escape`.
+fn digit_at(bytes: &[u8], at: usize, escape: usize) -> Result<u32, JsonError>
+    ensures small { (value : ℕ) → result ≡ Ok value → (value < 16) × (at < length bytes.now) }
+    ensures value { specs.is_ok result ≡ specs.hex_of (get_elem? bytes.now at) }
+{
+    if at >= bytes.len() {
+        return Err(JsonError::new(JsonErrorKind::UnexpectedEnd, bytes.len()));
+    }
+    match hex_digit(bytes[at]) {
+        Some(value) => Ok(value),
+        None => Err(JsonError::new(JsonErrorKind::InvalidEscape, escape)),
+    }
+}
+
+fn hex_digit(byte: u8) -> Option<u32>
+    ensures small { (value : ℕ) → result ≡ Some value → value < 16 }
+    ensures value { result ≡ specs.hex byte }
+{
+    if byte >= b'0' && byte <= b'9' {
+        Some((byte - b'0') as u32)
+    } else if byte >= b'a' && byte <= b'f' {
+        Some((byte - b'a' + 10) as u32)
+    } else if byte >= b'A' && byte <= b'F' {
+        Some((byte - b'A' + 10) as u32)
+    } else {
+        None
+    }
+}

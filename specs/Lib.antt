@@ -1,0 +1,11 @@
+-- Copyright 2026 The jaws contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The definitions that the contracts name: JSON strings, by RFC 8259, section 7.
+
+pub mod Allows
+pub mod Strings
+pub mod Documents
+pub mod Lemmas
+pub from Strings use *
+pub from Documents use *

@@ -1,0 +1,96 @@
+-- Copyright 2026 The jaws contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Text.Str use IsBoundary
+from Rattle.jaws.crate.given use
+    parse-decode-given, parse-digits-given, parse-literal-given, parse-plain_run-given, parse-read-given,
+    parse-repeated_name-given, parse-skip_space-given, value-impl-Value-a-get-given, write-quote_into-given
+
+from Rattle.jaws.specs.Documents use Is_string, Stops, between
+from Rattle.jaws.specs.Strings use escaped, prepend, string, unquoted
+from Rattle.jaws.types use parse-Expect, value-Document
+from RattleGenerated.Prelude use List, Some, [], drop, length, take, ℕ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?
+
+abbrev pub parse-skip_space {𝓁} : parse-skip_space-given {𝓁, _}
+parse-skip_space = record {
+  loop-at = λ now. (now.from ≤ now.at) × (get_elem? now.bytes.now now.from ≡ Some 34 → now.at ≡ now.from);
+  loop-at-measure = λ now. length now.bytes - now.at;
+}
+
+abbrev pub parse-digits {𝓁} : parse-digits-given {𝓁, _}
+parse-digits = record {
+  loop-at = λ now. now.from ≤ now.at;
+  loop-at-measure = λ now. length now.bytes - now.at;
+}
+
+abbrev pub parse-plain_run {𝓁} : parse-plain_run-given {𝓁, _}
+parse-plain_run = record {
+  loop-at = λ now.
+      (now.from ≤ now.at) × (now.at ≤ length now.bytes.now)
+      × (string (drop now.from now.bytes.now)
+          ≡ prepend (between now.bytes.now now.from now.at) (string (drop now.at now.bytes.now)));
+  loop-at-measure = λ now. length now.bytes - now.at;
+}
+
+abbrev pub parse-literal {𝓁} : parse-literal-given {𝓁, _}
+parse-literal = record {
+  loop-i = λ now. (now.i ≤ length now.rest.now) × (now.from + now.i ≤ length now.bytes.now);
+  loop-i-measure = λ now. length now.rest - now.i;
+}
+
+-- Before and after the one step in which a text that is one string is read.
+abbrev pub Begins : List ℕ → (at values : ℕ) → parse-Expect → List ℕ → value-Document → Type 0
+Begins source at values expect nested document =
+  (at ≡ 0) × (values ≡ 0) × (expect ≡ parse-Expect.Value) × (nested ≡ []) × (document.source ≡ source) × (document.decoded ≡ [])
+  × (document.nodes ≡ [])
+
+abbrev pub Ends : List ℕ → (at : ℕ) → parse-Expect → List ℕ → value-Document → List ℕ → Type 0
+Ends source at expect nested document text =
+  (length source ≤ at) × (expect ≡ parse-Expect.AfterValue) × (nested ≡ []) × Is_string document 0 text
+
+abbrev pub parse-read {𝓁} : parse-read-given {𝓁, _}
+parse-read = record {
+  loop-at = λ now. (now.values ≤ now.at) × ((text : List ℕ) → 0 < now.options.max_values → unquoted now.source.now ≡ Some text
+      → Begins now.source.now now.at now.values now.expect now.nested now.document
+        ⊎ Ends now.source.now now.at now.expect now.nested now.document text);
+  loop-at-measure = λ now. length now.bytes - now.at;
+}
+
+abbrev pub parse-repeated_name {𝓁} : parse-repeated_name-given {𝓁, _}
+parse-repeated_name = record {
+  loop-left = λ now. ⊤;
+  loop-left-measure = λ now. now.left;
+  loop-i = λ now. 1 ≤ now.i;
+  loop-i-measure = λ now. length now.names - now.i;
+}
+
+-- What is decoded so far, the run of plain characters before `at`, and what stands from there on are the whole string.
+abbrev pub parse-decode {𝓁} : parse-decode-given {𝓁, _}
+parse-decode = record {
+  loop-at = λ now.
+      (now.run ≤ now.at) × (now.start ≤ now.at) × (now.at ≤ length now.source.now) × Stops now.source.now now.at
+      × IsBoundary now.source.now now.start
+      × (prepend now.args.decoded.old (string (drop now.from now.source.now))
+          ≡ prepend now.decoded.old
+              (prepend (between now.source.now now.start now.at) (string (drop now.at now.source.now))));
+  loop-at-measure = λ now. length now.bytes - now.at;
+}
+
+abbrev pub value-impl-Value-a-get {𝓁} : value-impl-Value-a-get-given {𝓁, _}
+value-impl-Value-a-get = record {
+  loop-members = λ now. ⊤;
+  loop-members-measure = λ now. now.members.left;
+}
+
+abbrev pub write-quote_into {𝓁} : write-quote_into-given {𝓁, _}
+write-quote_into = record {
+  loop-at = λ now.
+      (now.start ≤ now.at) × (now.at ≤ length now.text.now) × IsBoundary now.text.now now.start
+      × (now.out.old ++ between now.text.now now.start now.at
+          ≡ now.args.out.old ++ (34 ∷ escaped (take now.at now.text.now)));
+  loop-at-measure = λ now. length now.bytes - now.at;
+}

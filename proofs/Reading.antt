@@ -1,0 +1,416 @@
+-- Copyright 2026 The jaws contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the reader makes of strings, and of a text that is one string.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Reading ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Text.Str use after_ascii, before_ascii, test_in
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Text.Utf8 use encode
+from Rattle.jaws.crate.needs use
+    parse-close-in_bounds-value-goal, parse-count_one-in_bounds-value-goal, parse-decode-loop-at-preserved-goal,
+    parse-decode-plain_run-at-requires-goal, parse-decode-returns-clause-string-goal,
+    parse-decode-returns-in_err-character-clause-string-goal, parse-decode-returns-then-byte-eq34-clause-string-goal,
+    parse-decode-returns-then-byte-lt32-clause-string-goal, parse-plain_run-loop-at-preserved-goal,
+    parse-plain_run-returns-clause-stops-goal, parse-is_byte-returns-goal,
+    parse-escape-returns-clause-reads-goal, parse-escape-returns-in_default-clause-reads-goal,
+    parse-escape-returns-then-at-len-clause-reads-goal,
+    parse-digit_at-returns-then-at-len-goal, parse-four_digits-returns-in_err-a-clause-reads-goal,
+    parse-four_digits-returns-in_err-b-clause-reads-goal, parse-four_digits-returns-in_err-c-clause-reads-goal,
+    parse-four_digits-returns-in_err-d-clause-reads-goal, parse-four_digits-returns-clause-reads-goal, 
+    parse-string-decode-end-requires-clause-starts-goal, parse-string-returns-clause-string-goal,
+    parse-string-returns-then-bytes-eq34-clause-string-goal, parse-unicode_escape-returns-clause-reads-goal,
+    parse-unicode_escape-returns-in-Some-2-clause-reads-goal, parse-unicode_escape-returns-in-Some-clause-reads-goal,
+    parse-unicode_escape-returns-in_err-low-clause-reads-goal, parse-unicode_escape-returns-in_err-unit-clause-reads-goal, value-impl-Document-node-returns-goal
+from Rattle.jaws.crate.proofs.Steps use below-length, between-empty, between-next
+from Rattle.jaws.specs.Documents use Decodes, Escapes, IsBoundary, Is_string, Reads_string, Stops, between
+from Rattle.jaws.specs.Lemmas.Strings use
+    prepend-none, prepend-nothing, prepend-twice, string-control, string-end, string-escape, string-no_escape, string-plain,
+    at-drop, escape-at, escape-none, escape-unicode, four-at, four-last, prepend-some
+from Rattle.jaws.specs.Strings use escape, escape_by, four, hex_of, number_of, is_at, pair, prepend, string
+from Rattle.jaws.types use value-Shape
+from RattleGenerated.Prelude use
+    Err, Ok, List, None, Option, Some, [], drop, inl, inr, length, refl, take, true, ℕ, ◌++◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use drop-drop, drop_of_length-le, get_elem?, get_elem?-eq-none, take-length
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Nodes.
+
+pub value-impl-Document-node-returns {𝓁} : value-impl-Document-node-returns-goal {𝓁}
+value-impl-Document-node-returns known = elim known.match-get.branch [
+    inl way ↦ grind (way.value-is, way.in-Some.is, known.get.ensures.value, known.deref.ensures.value)
+  | inr way ↦ grind (way.value-is, way.in-None.is, known.get.ensures.value, known.deref.ensures.value,
+      get_elem?-eq-none known.args.self.now.nodes {n = known.args.index})
+  ]
+
+pub parse-count_one-in_bounds-value {𝓁} : parse-count_one-in_bounds-value-goal {𝓁}
+parse-count_one-in_bounds-value known =
+  let found = below-length known.args.document.old.nodes known.in-Some.field-0.now
+        (sym known.node.ensures.value ∙ known.in-Some-node.is) in
+  grind only (found, known.deref_mut.ensures.before)
+
+pub parse-close-in_bounds-value {𝓁} : parse-close-in_bounds-value-goal {𝓁}
+parse-close-in_bounds-value known =
+  let found = below-length known.args.document.old.nodes known.args.index
+        (sym known.node-node.ensures.value ∙ known.in-Some.is) in
+  grind only (found, known.deref_mut.ensures.before)
+
+-- Runs of plain characters.
+
+pub parse-plain_run-loop-at-preserved {𝓁} : parse-plain_run-loop-at-preserved-goal {𝓁}
+parse-plain_run-loop-at-preserved known =
+  let s = known.args.bytes.now in
+  let at = known.loop-at.at in
+  let c = known.element-bytes.value in
+  let before = known.loop-at.invariant in
+  let one = ap string (drop_next s at known.element-bytes.is)
+        ∙ string-plain c (drop (at + 1) s) known.if-bytes-ge32.is known.if-bytes-ne34.is known.if-bytes-ne92.is in
+  let all = before.2 ∙ ap (prepend (between s known.args.from at)) one
+        ∙ prepend-twice (between s known.args.from at) (c ∷ []) (string (drop (at + 1) s))
+        ∙ ap (λ it. prepend it (string (drop (at + 1) s)))
+            (sym (between-next s known.args.from at c before.0 before.1 known.element-bytes.is)) in
+  rw known.at.is (omega only before.0, omega only (below-length s at known.element-bytes.is), all)
+
+pub parse-plain_run-returns-clause-stops {𝓁} : parse-plain_run-returns-clause-stops-goal {𝓁}
+parse-plain_run-returns-clause-stops known c found = elim known.not-then-at-len.branch [
+    inl way ↦ absurd (omega only (below-length known.args.bytes.now known.loop-at.at found, way.if-at-len.is,
+      known.len.ensures.value))
+  | inr (inl way) ↦ grind only (found, way.element-bytes.is, way.if-bytes-ge32.is)
+  | inr (inr (inl way)) ↦ grind only (found, way.element-bytes.is, way.if-bytes-ne34.is)
+  | inr (inr (inr way)) ↦ grind only (found, way.element-bytes.is, way.if-bytes-ne92.is)
+  ]
+
+-- Strings with escapes. `all` is the whole string, by what is read of it and what stands at `at`.
+
+stopped : (s : List ℕ) (at c : ℕ) → Stops s at → get_elem? s at ≡ Some c → 32 ≤ c → c ≢ 34 → c ≡ 92
+stopped s at c stops found large no_quote = grind only (stops c found, large, no_quote)
+
+pub parse-decode-returns-then-byte-lt32-clause-string {𝓁} : parse-decode-returns-then-byte-lt32-clause-string-goal {𝓁}
+parse-decode-returns-then-byte-lt32-clause-string known =
+  let s = known.args.source.now in
+  let at = known.loop-at.at in
+  let found : get_elem? s at ≡ Some known.element-bytes.value =
+        ap (λ it. get_elem? it at) (sym known.as_bytes-bytes.ensures.same) ∙ known.element-bytes.is in
+  let here = ap string (drop_next s at found)
+        ∙ string-control known.element-bytes.value (drop (at + 1) s) known.if-byte-lt32.is in
+  prepend-none known.args.decoded.old (string (drop known.args.from s))
+    (known.loop-at.invariant.5
+      ∙ ap (λ it. prepend known.loop-at.decoded (prepend (between s known.loop-at.start at) it)) here)
+
+pub parse-decode-returns-then-byte-eq34-clause-string {𝓁} : parse-decode-returns-then-byte-eq34-clause-string-goal {𝓁}
+parse-decode-returns-then-byte-eq34-clause-string known =
+  let s = known.args.source.now in
+  let at = known.loop-at.at in
+  let found : get_elem? s at ≡ Some 34 =
+        ap (λ it. get_elem? it at) (sym known.as_bytes-bytes.ensures.same) ∙ known.element-bytes.is
+        ∙ ap Some known.if-byte-eq34.is in
+  let run = between s known.loop-at.start at in
+  let here = ap string (drop_next s at found) ∙ string-end (drop (at + 1) s) in
+  let wrote : known.args.decoded.new ≡ known.loop-at.decoded ++ run =
+        grind only (known.end-decoded, known.push_str.ensures.value, known.index.ensures.value) in
+  known.loop-at.invariant.5 ∙ ap (λ it. prepend known.loop-at.decoded (prepend run it)) here
+  ∙ ap (λ it. Some (known.loop-at.decoded ++ it, drop (at + 1) s)) (append-nil run)
+  ∙ ap (λ it. Some (it, drop (at + 1) s)) (sym wrote)
+
+pub parse-decode-returns-in_err-character-clause-string {𝓁} :
+    parse-decode-returns-in_err-character-clause-string-goal {𝓁}
+parse-decode-returns-in_err-character-clause-string known =
+  let s = known.args.source.now in
+  let at = known.loop-at.at in
+  let c = known.element-bytes.value in
+  let found : get_elem? s at ≡ Some c =
+        ap (λ it. get_elem? it at) (sym known.as_bytes-bytes.ensures.same) ∙ known.element-bytes.is in
+  let backslash = stopped s at c known.loop-at.invariant.3 found known.if-byte-lt32.is known.if-byte-eq34.is in
+  let none : escape (drop (at + 1) s) ≡ None =
+        grind only (known.escape-character.ensures.reads, known.in_err-character.is, known.as_bytes-bytes.ensures.same) in
+  let here = ap string (drop_next s at (found ∙ ap Some backslash)) ∙ string-no_escape (drop (at + 1) s) none in
+  prepend-none known.args.decoded.old (string (drop known.args.from s))
+    (known.loop-at.invariant.5
+      ∙ ap (λ it. prepend known.loop-at.decoded (prepend (between s known.loop-at.start at) it)) here)
+
+pub parse-decode-returns-clause-string {𝓁} : parse-decode-returns-clause-string-goal {𝓁}
+unfolding string
+parse-decode-returns-clause-string known =
+  let s = known.args.source.now in
+  let at = known.loop-at.at in
+  let ends : length s ≤ at =
+        grind only (known.loop-at-test.is, known.len.ensures.value, known.as_bytes-bytes.ensures.same) in
+  let here : string (drop at s) ≡ None = ap string (drop_of_length-le s ends) in
+  prepend-none known.args.decoded.old (string (drop known.args.from s))
+    (known.loop-at.invariant.5
+      ∙ ap (λ it. prepend known.loop-at.decoded (prepend (between s known.loop-at.start at) it)) here)
+
+-- The escape that the loop has read, as a fact of the source.
+read-escape : (s t : List ℕ) (at : ℕ) {result : _} (it : ℕ × ℕ) → t ≡ s → Escapes t at result → result ≡ Ok it
+    → Escapes s at (Ok it)
+read-escape s t at it same reads is = subst (λ r. Escapes s at r) is (subst (λ l. Escapes l at _) same reads)
+
+pub parse-decode-plain_run-at-requires {𝓁} : parse-decode-plain_run-at-requires-goal {𝓁}
+parse-decode-plain_run-at-requires known =
+  let s = known.as_bytes-bytes.result.now in
+  let at = known.loop-at.at in
+  let it = read-escape s s at known.in_ok-character.field-0 refl known.escape-character.ensures.reads
+        known.in_ok-character.is in
+  omega only (it.2, below-length s (at + it.0) it.3.1)
+
+pub parse-decode-loop-at-preserved {𝓁} : parse-decode-loop-at-preserved-goal {𝓁}
+parse-decode-loop-at-preserved known =
+  let s = known.args.source.now in
+  let at = known.loop-at.at in
+  let c = known.element-bytes.value in
+  let character = known.in_ok-character.field-0 in
+  let before = known.loop-at.invariant in
+  let same = known.as_bytes-bytes.ensures.same in
+  let found : get_elem? s at ≡ Some c = ap (λ it. get_elem? it at) (sym same) ∙ known.element-bytes.is in
+  let backslash = stopped s at c before.3 found known.if-byte-lt32.is known.if-byte-eq34.is in
+  let it = read-escape s known.as_bytes-bytes.result.now at character same known.escape-character.ensures.reads
+        known.in_ok-character.is in
+  let end : suc (at + it.0) ≡ character.1 = omega only (it.2) in
+  let run = known.plain_run-at.ensures in
+  let past : drop it.0 (drop (at + 1) s) ≡ drop character.1 s =
+        drop-drop it.0 (at + 1) s ∙ ap (λ n. drop n s) (sym it.2) in
+  let front = between s known.loop-at.start at in
+  let after = between s character.1 known.plain_run-at.result in
+  let last = string (drop known.plain_run-at.result s) in
+  let reads : string (drop character.1 s) ≡ prepend after last =
+        subst (λ l. string (drop character.1 l)
+          ≡ prepend (between l character.1 known.plain_run-at.result) (string (drop known.plain_run-at.result l)))
+          same run.reads in
+  let here = ap string (drop_next s at (found ∙ ap Some backslash))
+        ∙ string-escape (drop (at + 1) s) character.0 it.0 it.1
+        ∙ ap (λ l. prepend (encode character.0) (string l)) past ∙ ap (prepend (encode character.0)) reads in
+  let wrote : known.borrow-push.new ≡ (known.loop-at.decoded ++ front) ++ encode character.0 =
+        grind only (known.push.ensures.value, known.push_str.ensures.value, known.index.ensures.value) in
+  let all = before.5 ∙ ap (λ l. prepend known.loop-at.decoded (prepend front l)) here
+        ∙ prepend-twice known.loop-at.decoded front (prepend (encode character.0) (prepend after last))
+        ∙ prepend-twice (known.loop-at.decoded ++ front) (encode character.0) (prepend after last)
+        ∙ ap (λ l. prepend l (prepend after last)) (sym wrote) in
+  let bounds = subst (λ l. (character.1 ≤ known.plain_run-at.result) × (known.plain_run-at.result ≤ length l)) same run.bounds in
+  (omega only (before.0, it.2, bounds.0), bounds.0, bounds.1,
+    subst (λ l. Stops l known.plain_run-at.result) same run.stops,
+    subst (IsBoundary s) end
+      (after_ascii s (at + it.0) it.3.0 (test_in known.as_bytes-bytes.ensures.is_utf8) it.3.1 it.3.2),
+    all)
+
+pub parse-is_byte-returns {𝓁} : parse-is_byte-returns-goal {𝓁}
+parse-is_byte-returns known = elim known.after-if-at-len.branch [
+    inl way ↦ grind only (way.value-is, way.if-bytes-wanted.is, way.element-bytes.is)
+  | inr way ↦ way.value-is ∙ elim way.not-then-at-len.branch [
+        inl past ↦
+          let none : get_elem? known.args.bytes.now known.args.at ≡ None =
+                get_elem?-eq-none known.args.bytes.now (omega only (past.if-at-len.is, known.len.ensures.value)) in
+          ap (λ it. is_at it known.args.wanted) (sym none)
+      | inr other ↦ grind only (other.if-bytes-wanted.is, other.element-bytes.is)
+      ]
+  ]
+
+-- Escapes.
+
+pub parse-escape-returns-then-at-len-clause-reads {𝓁} : parse-escape-returns-then-at-len-clause-reads-goal {𝓁}
+parse-escape-returns-then-at-len-clause-reads known =
+  escape-none known.args.bytes.now known.args.at (omega (known.if-at-len.is, known.len.ensures.value))
+
+pub parse-escape-returns-in_default-clause-reads {𝓁} : parse-escape-returns-in_default-clause-reads-goal {𝓁}
+parse-escape-returns-in_default-clause-reads known =
+  escape-at known.args.bytes.now known.args.at _ known.element-bytes.is ∙ grind only (known.in_default.is)
+
+pub parse-escape-returns-clause-reads {𝓁} : parse-escape-returns-clause-reads-goal {𝓁}
+parse-escape-returns-clause-reads known =
+  let s = known.args.bytes.now in
+  let at = known.args.at in
+  let c = known.element-bytes.value in
+  let is : escape_by (Some c) (drop (at + 1) s) ≡ Some (known.match-bytes.character, 1) = grind only (known.match-bytes.branch) in
+  let small : c < 128 = grind only (known.match-bytes.branch) in
+  (1, escape-at s at c known.element-bytes.is ∙ is, omega, (c, known.element-bytes.is, small))
+
+pub parse-digit_at-returns-then-at-len {𝓁} : parse-digit_at-returns-then-at-len-goal {𝓁}
+parse-digit_at-returns-then-at-len known =
+  let none : get_elem? known.args.bytes.now known.args.at ≡ None =
+        get_elem?-eq-none known.args.bytes.now (omega only (known.if-at-len.is, known.len.ensures.value)) in
+  ap hex_of (sym none)
+
+pub parse-four_digits-returns-in_err-a-clause-reads {𝓁} : parse-four_digits-returns-in_err-a-clause-reads-goal {𝓁}
+parse-four_digits-returns-in_err-a-clause-reads known =
+  grind only (four-at known.args.bytes.now known.args.at, known.digit_at-a.ensures.value, known.in_err-a.is)
+
+pub parse-four_digits-returns-in_err-b-clause-reads {𝓁} : parse-four_digits-returns-in_err-b-clause-reads-goal {𝓁}
+parse-four_digits-returns-in_err-b-clause-reads known =
+  grind only (four-at known.args.bytes.now known.args.at, known.digit_at-a.ensures.value, known.in_ok-a.is,
+    known.digit_at-b.ensures.value, known.in_err-b.is)
+
+pub parse-four_digits-returns-in_err-c-clause-reads {𝓁} : parse-four_digits-returns-in_err-c-clause-reads-goal {𝓁}
+parse-four_digits-returns-in_err-c-clause-reads known =
+  grind only (four-at known.args.bytes.now known.args.at, known.digit_at-a.ensures.value, known.in_ok-a.is,
+    known.digit_at-b.ensures.value, known.in_ok-b.is, known.digit_at-c.ensures.value,
+    known.in_err-c.is)
+
+pub parse-four_digits-returns-in_err-d-clause-reads {𝓁} : parse-four_digits-returns-in_err-d-clause-reads-goal {𝓁}
+parse-four_digits-returns-in_err-d-clause-reads known =
+  grind only (four-at known.args.bytes.now known.args.at, known.digit_at-a.ensures.value, known.in_ok-a.is,
+    known.digit_at-b.ensures.value, known.in_ok-b.is, known.digit_at-c.ensures.value,
+    known.in_ok-c.is, known.digit_at-d.ensures.value, known.in_err-d.is)
+
+pub parse-four_digits-returns-clause-reads {𝓁} : parse-four_digits-returns-clause-reads-goal {𝓁}
+parse-four_digits-returns-clause-reads known =
+  grind only (four-at known.args.bytes.now known.args.at, known.digit_at-a.ensures.value, known.in_ok-a.is,
+    known.digit_at-b.ensures.value, known.in_ok-b.is, known.digit_at-c.ensures.value,
+    known.in_ok-c.is, known.digit_at-d.ensures.value, known.in_ok-d.is)
+
+pub parse-unicode_escape-returns-in_err-unit-clause-reads {𝓁} :
+    parse-unicode_escape-returns-in_err-unit-clause-reads-goal {𝓁}
+parse-unicode_escape-returns-in_err-unit-clause-reads known =
+  let is = escape-unicode known.args.bytes.now known.args.at known.requires.value in
+  grind only (is, known.four_digits-unit.ensures.reads, known.in_err-unit.is)
+
+pub parse-unicode_escape-returns-in-Some-clause-reads {𝓁} : parse-unicode_escape-returns-in-Some-clause-reads-goal {𝓁}
+parse-unicode_escape-returns-in-Some-clause-reads known =
+  let s = known.args.bytes.now in
+  let at = known.args.at in
+  let unit = known.in_ok-unit.field-0 in
+  let is = escape-unicode s at known.requires.value in
+  let first : four (drop (at + 2) s) ≡ Some unit = grind only (known.four_digits-unit.ensures.reads, known.in_ok-unit.is) in
+  let scalar = (known.from_u32.ensures.value known.in-Some.field-0).0 known.in-Some.is in
+  let last = four-last s (at + 2) unit first in
+  let index : (at + 2) + 3 ≡ at + 5 = omega in
+  (5, grind only (is, first, scalar), omega, (last.0, ap (get_elem? s) (sym index) ∙ last.1, last.2))
+
+-- The escape of a pair whose first half is `unit`.
+paired : (s : List ℕ) (at unit : ℕ) (low : Option ℕ) → get_elem? s (at + 1) ≡ Some 117
+    → four (drop (at + 2) s) ≡ Some unit → 0xd800 ≤ unit → unit < 0xdc00
+    → is_at (get_elem? s (at + 6)) 92 ≡ true → is_at (get_elem? s (at + 7)) 117 ≡ true
+    → low ≡ four (drop (at + 6 + 2) s)
+    → (escape (drop (at + 1) s) ≡ pair unit low) × (four (drop (at + 8) s) ≡ low)
+paired s at unit low letter first above below backslash next second =
+  let same : four (drop (at + 8) s) ≡ low = ap (λ n. four (drop n s)) (omega) ∙ sym second in
+  (escape-unicode s at letter ∙ rw (first, backslash, next, same) (grind only (above, below)), same)
+
+pub parse-unicode_escape-returns-in_err-low-clause-reads {𝓁} :
+    parse-unicode_escape-returns-in_err-low-clause-reads-goal {𝓁}
+parse-unicode_escape-returns-in_err-low-clause-reads known =
+  let s = known.args.bytes.now in
+  let at = known.args.at in
+  let unit = known.in_ok-unit.field-0 in
+  let first : four (drop (at + 2) s) ≡ Some unit = grind only (known.four_digits-unit.ensures.reads, known.in_ok-unit.is) in
+  let second : None ≡ four (drop (at + 6 + 2) s) =
+        grind only (known.four_digits-low.ensures.reads, known.in_err-low.is) in
+  (paired s at unit None known.requires.value first known.if-unit-ge55296.is known.if-unit-lt56320.is
+    (sym known.is_byte.ensures.value ∙ known.if-is_byte.is)
+    (sym known.is_byte-then-is_byte.ensures.value ∙ known.if-is_byte-then-is_byte.is) second).0
+
+pub parse-unicode_escape-returns-in-Some-2-clause-reads {𝓁} :
+    parse-unicode_escape-returns-in-Some-2-clause-reads-goal {𝓁}
+parse-unicode_escape-returns-in-Some-2-clause-reads known =
+  let s = known.args.bytes.now in
+  let at = known.args.at in
+  let unit = known.in_ok-unit.field-0 in
+  let low = known.in_ok-low.field-0 in
+  let first : four (drop (at + 2) s) ≡ Some unit = grind only (known.four_digits-unit.ensures.reads, known.in_ok-unit.is) in
+  let second : Some low ≡ four (drop (at + 6 + 2) s) =
+        grind only (known.four_digits-low.ensures.reads, known.in_ok-low.is) in
+  let both = paired s at unit (Some low) known.requires.value first known.if-unit-ge55296.is known.if-unit-lt56320.is
+        (sym known.is_byte.ensures.value ∙ known.if-is_byte.is)
+        (sym known.is_byte-then-is_byte.ensures.value ∙ known.if-is_byte-then-is_byte.is) second in
+  let character = (known.from_u32-then-low-lt57344.ensures.value known.in-Some-from_u32.field-0).0 known.in-Some-from_u32.is in
+  let last = four-last s (at + 8) low both.1 in
+  let index : (at + 8) + 3 ≡ at + 11 = omega in
+  (11, both.0 ∙ grind only (known.if-low-ge56320.is, known.if-low-lt57344.is, character.0), omega,
+    (last.0, ap (get_elem? s) (sym index) ∙ last.1, last.2))
+
+pub parse-unicode_escape-returns-clause-reads {𝓁} : parse-unicode_escape-returns-clause-reads-goal {𝓁}
+parse-unicode_escape-returns-clause-reads known =
+  let s = known.args.bytes.now in
+  let at = known.args.at in
+  let unit = known.in_ok-unit.field-0 in
+  let is = escape-unicode s at known.requires.value in
+  let first : four (drop (at + 2) s) ≡ Some unit = grind only (known.four_digits-unit.ensures.reads, known.in_ok-unit.is) in
+  let surrogate : (0xd800 ≤ unit) × (unit < 0xe000) =
+        let no_scalar = (known.from_u32.ensures.value unit).1 in
+        let small = known.four_digits-unit.ensures.small unit known.in_ok-unit.is in
+        grind only (no_scalar, known.in-None.is, small.0) in
+  let eighth : drop (at + 6 + 2) s ≡ drop (at + 8) s = ap (λ n. drop n s) (omega) in
+  elim known.after-if-unit-ge55296.branch [
+    inl way ↦
+      let low = way.in_ok-low.field-0 in
+      let second : four (drop (at + 8) s) ≡ Some low =
+            ap four (sym eighth) ∙ grind only (way.four_digits-low.ensures.reads, way.in_ok-low.is) in
+      let not_low : (low < 0xdc00) ⊎ (0xe000 ≤ low) = elim way.after-if-low-ge56320.branch [
+          inl found ↦
+            let code = 65536 + (unit - 55296) * 1024 + (low - 56320) in
+            let character = (found.from_u32-then-low-lt57344.ensures.value code).1
+                  (refl, inr (omega only (way.if-unit-ge55296.is),
+                    omega only (way.if-unit-lt56320.is, found.if-low-lt57344.is))) in
+            absurd (grind only (character, found.in-None-from_u32.is))
+        | inr other ↦ grind only (other.not-then-low-ge56320.branch)
+        ] in
+      is ∙ rw (first, second) (grind only (surrogate, not_low))
+  | inr way ↦ is ∙ rw first (grind only (surrogate, way.not-then-unit-ge55296.branch))
+  ]
+
+-- Strings.
+
+pub parse-string-decode-end-requires-clause-starts {𝓁} : parse-string-decode-end-requires-clause-starts-goal {𝓁}
+parse-string-decode-end-requires-clause-starts known =
+  let s = known.args.source.now in
+  rw known.from.is
+    (subst (IsBoundary s) (omega)
+      (after_ascii s known.args.at 34 (test_in known.as_bytes-bytes.ensures.is_utf8) known.requires.value omega))
+
+pub parse-string-returns-then-bytes-eq34-clause-string {𝓁} :
+    parse-string-returns-then-bytes-eq34-clause-string-goal {𝓁}
+parse-string-returns-then-bytes-eq34-clause-string known =
+  let s = known.args.source.now in
+  let run = known.plain_run-run.result in
+  let same = known.as_bytes-bytes.ensures.same in
+  let text = between s (known.args.at + 1) run in
+  let quote : get_elem? s run ≡ Some 34 =
+        ap (λ it. get_elem? it run) (sym same) ∙ known.element-bytes.is ∙ ap Some known.if-bytes-eq34.is in
+  let reads : string (drop (known.args.at + 1) s) ≡ prepend text (string (drop run s)) =
+        subst (λ n. string (drop n s) ≡ prepend (between s n run) (string (drop run s))) known.from.is
+          (subst (λ l. string (drop known.from.result l) ≡ prepend (between l known.from.result run) (string (drop run l)))
+            same known.plain_run-run.ensures.reads) in
+  let here = ap string (drop_next s run quote) ∙ string-end (drop (run + 1) s) in
+  let start : IsBoundary s known.from.result =
+        rw known.from.is
+          (subst (IsBoundary s) (omega)
+            (after_ascii s known.args.at 34 (test_in known.as_bytes-bytes.ensures.is_utf8) known.requires.value omega)) in
+  (text,
+    reads ∙ ap (prepend text) here ∙ ap (λ it. Some (it, drop (run + 1) s)) (append-nil text),
+    ap (λ it. it.source) known.end-document,
+    λ source _ nodes.
+      let first : get_elem? known.args.document.new.nodes 0
+            ≡ Some (record { shape = value-Shape.Plain; start = known.args.at; end = run + 1; low = known.from.result;
+                high = run; }) =
+          grind only (known.end-document, known.push.ensures.value, nodes) in
+      let whole : known.args.document.new.source ≡ s = ap (λ it. it.source) known.end-document ∙ source in
+      (_, first, inl (refl,
+        rw whole (known.plain_run-run.ensures.bounds.0, start, before_ascii s run 34 quote omega),
+        rw (whole, known.from.is) refl)))
+
+pub parse-string-returns-clause-string {𝓁} : parse-string-returns-clause-string-goal {𝓁}
+parse-string-returns-clause-string known =
+  let s = known.args.source.now in
+  let old = known.args.document.old in
+  let new = known.borrow-decode.new in
+  let reads : prepend old.decoded (string (drop known.from.result s)) ≡ Some (new, drop known.in_ok-end.field-0 s) =
+        subst (Decodes s known.from.result old.decoded new) known.in_ok-end.is known.decode-end.ensures.string in
+  let it = prepend-some old.decoded (string (drop known.from.result s)) new (drop known.in_ok-end.field-0 s) reads in
+  (it.0, ap (λ n. string (drop n s)) (sym known.from.is) ∙ it.1,
+    ap (λ d. d.source) known.end-document,
+    λ _ decoded nodes.
+      let first : get_elem? known.args.document.new.nodes 0
+            ≡ Some (record { shape = value-Shape.Escaped; start = known.args.at; end = known.in_ok-end.field-0;
+                low = known.len-low.result; high = known.len-high.result; }) =
+          grind only (known.end-document, known.push-2.ensures.value, nodes) in
+      let whole : known.args.document.new.decoded ≡ it.0 =
+            ap (λ d. d.decoded) known.end-document ∙ it.2 ∙ ap (λ front. front ++ it.0) decoded in
+      let low : known.len-low.result ≡ 0 = known.len-low.ensures.value ∙ ap length decoded in
+      let high : known.len-high.result ≡ length it.0 =
+            known.len-high.ensures.value ∙ ap length (it.2 ∙ ap (λ front. front ++ it.0) decoded) in
+      (_, first, inr (refl,
+        rw (whole, low, high) (omega, (omega, λ _ later _. absurd (omega only later)),
+          (omega, λ byte _ found. absurd (omega only (below-length it.0 (length it.0) found)))),
+        rw (whole, low, high) (take-length it.0))))

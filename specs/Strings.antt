@@ -1,0 +1,117 @@
+-- Copyright 2026 The jaws contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The model of JSON strings (RFC 8259, section 7). Text is the list of its UTF-8 bytes, each a number.
+--
+-- `string` reads a string's inside up to its last quote, and `quoted` writes one.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Utf8 use encode
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌||◌, ◌∷◌
+from native.List use get_elem?
+
+-- Reading.
+
+-- The value of a hexadecimal digit: '0' is 48, 'a' is 97 and 'A' is 65.
+abbrev pub hex : ℕ → Option ℕ
+hex c =
+  cond (leb 48 c && leb c 57) (Some (c - 48))
+    (cond (leb 97 c && leb c 102) (Some (c - 97 + 10))
+      (cond (leb 65 c && leb c 70) (Some (c - 65 + 10)) None))
+
+abbrev pub hex_of : Option ℕ → Option ℕ
+hex_of None = None
+hex_of (Some c) = hex c
+
+abbrev pub number_of : Option ℕ → Option ℕ → Option ℕ → Option ℕ → Option ℕ
+number_of None _ _ _ = None
+number_of (Some _) None _ _ = None
+number_of (Some _) (Some _) None _ = None
+number_of (Some _) (Some _) (Some _) None = None
+number_of (Some a) (Some b) (Some c) (Some d) = Some (((a * 16 + b) * 16 + c) * 16 + d)
+
+-- The number that a text's first four characters are in hexadecimal.
+abbrev pub four : List ℕ → Option ℕ
+four s =
+  number_of (hex_of (get_elem? s 0)) (hex_of (get_elem? s 1)) (hex_of (get_elem? s 2)) (hex_of (get_elem? s 3))
+
+-- The character of the two-character escape \c: quote, backslash, slash, b, f, n, r and t.
+abbrev pub short : ℕ → Option ℕ
+short c =
+  cond (eqb c 34 || eqb c 92 || eqb c 47) (Some c)
+    (cond (eqb c 98) (Some 8) (cond (eqb c 102) (Some 12)
+      (cond (eqb c 110) (Some 10) (cond (eqb c 114) (Some 13) (cond (eqb c 116) (Some 9) None)))))
+
+abbrev pub is_at : Option ℕ → ℕ → Bool
+is_at None _ = false
+is_at (Some c) wanted = eqb c wanted
+
+-- A high surrogate and a low one are one character beyond U+FFFF. It takes the 11 characters after the first backslash.
+abbrev pub pair : ℕ → Option ℕ → Option (ℕ × ℕ)
+pair _ None = None
+pair high (Some low) =
+  cond (leb 0xdc00 low && ltb low 0xe000) (Some (0x10000 + (high - 0xd800) * 0x400 + (low - 0xdc00), 11)) None
+
+-- \uXXXX is the character of that number, or if it is a surrogate, needs the other one: \uXXXX\uXXXX.
+abbrev pub long : Option ℕ → Bool → Option ℕ → Option (ℕ × ℕ)
+long None _ _ = None
+long (Some unit) has_next next =
+  cond (ltb unit 0xd800 || leb 0xe000 unit) (Some (unit, 5)) (cond (ltb unit 0xdc00 && has_next) (pair unit next) None)
+
+abbrev pub escape_by : Option ℕ → List ℕ → Option (ℕ × ℕ)
+escape_by None _ = None
+escape_by (Some c) s =
+  cond (eqb c 117)
+    (long (four (drop 1 s)) (is_at (get_elem? s 5) 92 && is_at (get_elem? s 6) 117) (four (drop 7 s)))
+    (elim (short c) [ None ↦ None | Some it ↦ Some (it, 1) ])
+
+-- The character that the text after a backslash stands for, and how much of that text its escape takes.
+abbrev pub escape : List ℕ → Option (ℕ × ℕ)
+escape s = escape_by (get_elem? s 0) s
+
+abbrev pub prepend : List ℕ → Option (List ℕ × List ℕ) → Option (List ℕ × List ℕ)
+prepend _ None = None
+prepend front (Some it) = Some (front ++ it.0, it.1)
+
+-- The text of a string whose inside `s` starts with, and what follows its last quote. The first argument bounds the steps.
+abbrev pub read : ℕ → List ℕ → Option (List ℕ × List ℕ)
+read zero _ = None
+read (suc _) [] = None
+read (suc n) (c ∷ s) =
+  cond (eqb c 34) (Some ([], s))
+    (cond (eqb c 92) (elim (escape s) [ None ↦ None | Some it ↦ prepend (encode it.0) (read n (drop it.1 s)) ])
+      (cond (ltb c 32) None (prepend (c ∷ []) (read n s))))
+
+-- Each step takes a character, so the text's length is steps enough.
+unfoldable pub string : List ℕ → Option (List ℕ × List ℕ)
+string s = read (length s) s
+
+abbrev pub whole : Option (List ℕ × List ℕ) → Option (List ℕ)
+whole None = None
+whole (Some it) = elim it.1 [ [] ↦ Some it.0 | _ ∷ _ ↦ None ]
+
+-- The text of a JSON string, if `s` is one and nothing else.
+abbrev pub unquoted : List ℕ → Option (List ℕ)
+unquoted [] = None
+unquoted (c ∷ s) = cond (eqb c 34) (whole (string s)) None
+
+-- Writing.
+
+abbrev pub hex_digit : ℕ → ℕ
+hex_digit v = cond (ltb v 10) (48 + v) (97 + (v - 10))
+
+abbrev pub escaped_byte : ℕ → List ℕ
+escaped_byte c =
+  cond (eqb c 34 || eqb c 92) (92 ∷ c ∷ [])
+    (cond (eqb c 10) (92 ∷ 110 ∷ []) (cond (eqb c 13) (92 ∷ 114 ∷ []) (cond (eqb c 9) (92 ∷ 116 ∷ [])
+      (cond (eqb c 8) (92 ∷ 98 ∷ []) (cond (eqb c 12) (92 ∷ 102 ∷ [])
+        (cond (ltb c 32) (92 ∷ 117 ∷ 48 ∷ 48 ∷ (48 + c / 16) ∷ hex_digit (c % 16) ∷ []) (c ∷ [])))))))
+
+abbrev pub escaped : List ℕ → List ℕ
+escaped [] = []
+escaped (c ∷ s) = escaped_byte c ++ escaped s
+
+abbrev pub quoted : List ℕ → List ℕ
+quoted s = 34 ∷ (escaped s ++ (34 ∷ []))

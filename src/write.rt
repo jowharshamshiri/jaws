@@ -1,0 +1,286 @@
+// Copyright 2026 The jaws contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writing a value.
+
+use crate::error::{JsonError, JsonErrorKind};
+use crate::parse::parse;
+use crate::value::Value;
+use std::string::String;
+use std::vec::Vec;
+
+/// Text that is one JSON value.
+#[derive(Clone, Debug, PartialEq, Eq, Drop)]
+pub struct JsonText {
+    text: String,
+}
+
+impl JsonText {
+    /// Takes a text that `parse` accepts.
+    pub fn check(text: &[u8]) -> Result<JsonText, JsonError> {
+        let document = parse(text)?;
+        Ok(JsonText { text: document.source })
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.text.as_str()
+    }
+
+    pub fn into_string(self) -> String {
+        self.text
+    }
+}
+
+/// The JSON string whose text is `text`: in quotes, with the escapes it needs and no others.
+pub fn quote(text: &str) -> String
+    ensures { specs.unquoted result ≡ Some text.now }
+{
+    let mut out = String::with_capacity(text.len().saturating_add(2));
+    quote_into(text, &mut out);
+    out
+}
+
+/// Appends the JSON string whose text is `text`.
+fn quote_into(text: &str, out: &mut String)
+    ensures { out.new ≡ out.old ++ specs.quoted text.now }
+{
+    let bytes = text.as_bytes();
+    out.push('"');
+    let mut start = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte < 0x20 || byte == b'"' || byte == b'\\' {
+            out.push_str(&text[start..at]);
+            escape_into(byte, out);
+            start = at + 1;
+        }
+        at += 1;
+    }
+    out.push_str(&text[start..at]);
+    out.push('"');
+}
+
+/// Appends the escape of a character that cannot stand for itself.
+fn escape_into(byte: u8, out: &mut String)
+    requires { (byte < 32) ⊎ (byte ≡ 34) ⊎ (byte ≡ 92) }
+    ensures { out.new ≡ out.old ++ specs.escaped_byte byte }
+{
+    match byte {
+        b'"' => out.push_str("\\\""),
+        b'\\' => out.push_str("\\\\"),
+        b'\n' => out.push_str("\\n"),
+        b'\r' => out.push_str("\\r"),
+        b'\t' => out.push_str("\\t"),
+        0x08 => out.push_str("\\b"),
+        0x0c => out.push_str("\\f"),
+        _ => {
+            out.push_str(if byte < 0x10 { "\\u000" } else { "\\u001" });
+            let digit = byte % 16;
+            out.push((if digit < 10 { b'0' + digit } else { b'a' + (digit - 10) }) as char);
+        }
+    }
+}
+
+/// An array or object that is not ended yet.
+#[derive(Clone, Copy)]
+struct Open {
+    is_object: bool,
+    is_empty: bool,
+}
+
+/// Writes one JSON value, piece by piece.
+///
+/// Calls in an order that makes no JSON value write nothing more, and `finish` reports the first of them.
+#[derive(Drop)]
+pub struct Writer {
+    out: String,
+    open: Vec<Open>,
+    /// How many spaces each level is indented by. With None, all is on one line without spaces.
+    indent: Option<usize>,
+    /// Whether a member's name is written and its value is not.
+    has_name: bool,
+    /// Whether the outermost value is begun.
+    is_begun: bool,
+    /// How much was written before the first misuse.
+    misuse: Option<usize>,
+}
+
+impl Writer {
+    /// Writes with no whitespace.
+    pub fn new() -> Writer {
+        Writer { out: String::new(), open: Vec::new(), indent: None, has_name: false, is_begun: false, misuse: None }
+    }
+
+    /// Writes each element and member on a line of its own, `spaces` further in than what it is in.
+    pub fn indented(spaces: usize) -> Writer {
+        Writer { indent: Some(spaces), ..Writer::new() }
+    }
+
+    fn fail(&mut self) {
+        if self.misuse.is_none() {
+            self.misuse = Some(self.out.len());
+        }
+    }
+
+    /// Starts a new line, if this writer indents.
+    fn line(&mut self) {
+        let Some(spaces) = self.indent else { return };
+        self.out.push('\n');
+        for _ in 0..self.open.len() {
+            for _ in 0..spaces {
+                self.out.push(' ');
+            }
+        }
+    }
+
+    /// Writes what stands before the next element or member of the innermost array or object.
+    fn separate(&mut self) {
+        let Some(open) = self.open.pop() else { return };
+        if !open.is_empty {
+            self.out.push(',');
+        }
+        self.open.push(Open { is_empty: false, ..open });
+        self.line();
+    }
+
+    /// Writes what stands before a value, and says whether one may come here.
+    fn begin(&mut self) -> bool {
+        if self.misuse.is_some() {
+            return false;
+        }
+        let fits = match self.open.last() {
+            None => !self.is_begun,
+            Some(open) => !open.is_object || self.has_name,
+        };
+        if !fits {
+            self.fail();
+            return false;
+        }
+        self.is_begun = true;
+        if self.has_name {
+            self.has_name = false;
+        } else {
+            self.separate();
+        }
+        true
+    }
+
+    fn open(&mut self, is_object: bool) {
+        if self.begin() {
+            self.out.push(if is_object { '{' } else { '[' });
+            self.open.push(Open { is_object, is_empty: true });
+        }
+    }
+
+    fn close(&mut self, is_object: bool) {
+        if self.misuse.is_some() {
+            return;
+        }
+        let fits = match self.open.last() {
+            None => false,
+            Some(open) => open.is_object == is_object && !self.has_name,
+        };
+        if !fits {
+            return self.fail();
+        }
+        if let Some(open) = self.open.pop() {
+            if !open.is_empty {
+                self.line();
+            }
+        }
+        self.out.push(if is_object { '}' } else { ']' });
+    }
+
+    fn put(&mut self, text: &str) {
+        if self.begin() {
+            self.out.push_str(text);
+        }
+    }
+
+    pub fn begin_object(&mut self) {
+        self.open(true);
+    }
+
+    pub fn end_object(&mut self) {
+        self.close(true);
+    }
+
+    pub fn begin_array(&mut self) {
+        self.open(false);
+    }
+
+    pub fn end_array(&mut self) {
+        self.close(false);
+    }
+
+    /// The name of an object's next member, whose value comes next. Names are not compared: one may repeat.
+    pub fn name(&mut self, name: &str) {
+        if self.misuse.is_some() {
+            return;
+        }
+        let fits = match self.open.last() {
+            None => false,
+            Some(open) => open.is_object && !self.has_name,
+        };
+        if !fits {
+            return self.fail();
+        }
+        self.separate();
+        quote_into(name, &mut self.out);
+        self.out.push_str(if self.indent.is_some() { ": " } else { ":" });
+        self.has_name = true;
+    }
+
+    pub fn string(&mut self, text: &str) {
+        if self.begin() {
+            quote_into(text, &mut self.out);
+        }
+    }
+
+    pub fn u64(&mut self, value: u64) {
+        self.put(value.to_string().as_str());
+    }
+
+    pub fn i64(&mut self, value: i64) {
+        self.put(value.to_string().as_str());
+    }
+
+    /// The shortest decimal that reads back as `value`. JSON has none for NaN and the infinities, so they are misuse.
+    pub fn f64(&mut self, value: f64) {
+        if value.is_finite() {
+            self.put(value.to_string().as_str());
+        } else {
+            self.fail();
+        }
+    }
+
+    pub fn bool(&mut self, value: bool) {
+        self.put(if value { "true" } else { "false" });
+    }
+
+    pub fn null(&mut self) {
+        self.put("null");
+    }
+
+    /// A value that is written already, as it is.
+    pub fn json(&mut self, value: &JsonText) {
+        self.put(value.as_str());
+    }
+
+    /// A value of a document, as it was written there.
+    pub fn value(&mut self, value: Value<'_>) {
+        self.put(value.text());
+    }
+
+    /// The value that the calls wrote, or `Misuse` if they wrote none, or not the whole of one.
+    pub fn finish(self) -> Result<JsonText, JsonError> {
+        if let Some(offset) = self.misuse {
+            return Err(JsonError::new(JsonErrorKind::Misuse, offset));
+        }
+        if !self.is_begun || self.open.len() > 0 {
+            return Err(JsonError::new(JsonErrorKind::Misuse, self.out.len()));
+        }
+        Ok(JsonText { text: self.out })
+    }
+}

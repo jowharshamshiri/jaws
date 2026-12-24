@@ -1,0 +1,26 @@
+-- Copyright 2026 The jaws contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Runs of a text, one byte after another.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.jaws.specs.Documents use between
+from RattleGenerated.Prelude use List, None, Some, [], drop, length, refl, take, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use
+    drop-append_of_le, drop-length, drop_of_length-le, get_elem?, get_elem?-eq-none, length-take_of_le, take_of_length-le
+from std.Path use ap, sym, ◌∙◌
+
+pub between-empty : (s : List ℕ) (at : ℕ) → at ≤ length s → between s at at ≡ []
+between-empty s at within = drop_of_length-le (take at s) (omega (length-take_of_le at s within))
+
+pub between-next : (s : List ℕ) (start at c : ℕ) → start ≤ at → at ≤ length s → get_elem? s at ≡ Some c
+    → between s start (at + 1) ≡ between s start at ++ (c ∷ [])
+between-next s start at c before within found =
+  ap (drop start) (take_next s at found)
+  ∙ drop-append_of_le start (take at s) (c ∷ []) (omega (length-take_of_le at s within))
+
+pub below-length : {A : Type 0} (s : List A) (at : ℕ) {c : A} → get_elem? s at ≡ Some c → at < length s
+below-length [] at found = absurd grind
+below-length (x ∷ s) zero found = omega
+below-length (x ∷ s) (suc at) found = omega (below-length s at found)
