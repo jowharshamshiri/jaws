@@ -177,7 +177,8 @@ one JSON value. `JsonText::check` makes one of a text that `parse` accepts.
 | Every index, slice and sum in them | **In bounds** |
 | Every function and method | Does nothing beside giving its result but **allocate** (`specs/Allows.antt`): no file, clock or device. A crate that proves such a limit of itself can call them |
 
-`specs/Lemmas/Strings` has the lemma that joins the first claim's two halves, `unquoted-quoted`, for proofs of your own.
+`lemmas/Strings.antt` has the lemma that joins the first claim's two halves. A proof of your own takes it with
+`from Rattle.jaws.specs.Lemmas.Strings use unquoted-quoted`.
 
 **Only tested:** everything else. No proof says that `parse` accepts RFC 8259's grammar and nothing more, that an array,
 object or number is read as it was meant, or that what a `Writer` finishes is JSON. The tests are:
