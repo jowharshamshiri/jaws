@@ -1,7 +1,7 @@
 // Copyright 2026 The jaws contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! JSON (RFC 8259): strict reading into a document, and writing that is always valid.
+//! JSON (RFC 8259): strict reading into a document, and writing piece by piece.
 //!
 //! `parse` reads a text into a `Document`, whose `Value`s are asked for by type. `Writer` writes a value piece by
 //! piece, and `quote` writes one string. Every function ends, never panics and stays in bounds, whatever it is

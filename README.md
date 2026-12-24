@@ -1,6 +1,6 @@
 # jaws
 
-JSON (RFC 8259) for Rattle programs: strict reading into a document, and writing whose result is always one JSON value.
+JSON (RFC 8259) for Rattle programs: strict reading into a document, and writing piece by piece.
 
 ```rattle
 /// The host and port of {"host": "...", "port": 8080}. Without a port it is 80.
@@ -132,7 +132,7 @@ beginning. It puts the commas. `Writer::new` writes with no whitespace, and `Wri
 member on a line of its own. `json` and `value` write a value that is JSON already, as it is.
 
 Calls that make no JSON value are misuse: a value with no name in an object, a second value after the first, a missing
-end, NaN or an infinity. A `Writer` then writes nothing more, and `finish` returns the error. So a `JsonText` is always
+end, NaN or an infinity. A `Writer` then writes nothing more, and `finish` returns the error. So a `JsonText` is
 one JSON value. `JsonText::check` makes one of a text that `parse` accepts.
 
 `quote` gives one JSON string: `text` in quotes, with the escapes that it needs and no others.

@@ -3,7 +3,7 @@ name = "jaws"
 kind = "lib"
 version = "{{ project.version }}"
 toolchain = "0.3.58"
-description = "JSON (RFC 8259): strict reading into a document, and writing that is always valid"
+description = "JSON (RFC 8259): strict reading into a document, and writing piece by piece"
 homepage = "https://github.com/jowharshamshiri/jaws"
 license = "Apache-2.0"
 
