@@ -1,7 +1,7 @@
 # Conformance
 
 `run.sh` runs jaws on JSONTestSuite's texts and fails if it answers one of them otherwise than below. It needs an
-installed Rattle toolchain 0.3.58.
+installed Rattle toolchain 0.27.376.
 
 | Files in `test_parsing/` | Texts | jaws |
 |---|---|---|

@@ -7,7 +7,7 @@
 //! piece, and `quote` writes one string. Every function ends, never panics and stays in bounds, whatever it is
 //! given. What `quote` writes, `parse` reads back as the same text.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 mod error;

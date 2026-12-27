@@ -3,9 +3,9 @@
 
 module(name = "can.jaws")
 
-bazel_dep(name = "rattle", version = "0.3.58")
+bazel_dep(name = "rattle", version = "0.27.376")
 local_path_override(
     module_name = "rattle",
     path = ".rack/toolchain/rattle",
 )
-# rack-generated sha256:92cd07df3c7980c5b95fe6c69c6bcf4c78aa7bbe7d81402c87d9ea5386848ffb
+# rack-generated sha256:2bc8349202a5e46c43fa0d2a0843c39c3278194b3ec04f0976c4ba14b528485b

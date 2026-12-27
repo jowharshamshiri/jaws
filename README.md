@@ -166,7 +166,7 @@ one JSON value. `JsonText::check` makes one of a text that `parse` accepts.
 
 ## What is proved
 
-`rack build` checks these claims, with Rattle toolchain 0.3.58.
+`rack build` checks these claims, with Rattle toolchain 0.27.376.
 
 | | Claim |
 |---|---|
